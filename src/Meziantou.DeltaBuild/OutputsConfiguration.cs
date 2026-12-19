@@ -73,6 +73,7 @@ internal static class OutputsConfiguration
                 "traversalAfterImport" => options with { TraversalAfterImport = GetString(path, property) },
                 "traversalSdkVersion" => options with { TraversalSdkVersion = GetString(path, property) },
                 "outputProperties" => options with { OutputProperties = GetStrings(path, property) },
+                "outputTargetFrameworks" => options with { OutputTargetFrameworks = GetBoolean(path, property) },
                 _ => throw new InvalidOperationException($"The --outputs file '{path}' contains the unknown option '{property.Name}'."),
             };
         }

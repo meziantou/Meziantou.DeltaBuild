@@ -63,7 +63,7 @@ internal static class OutputWriter
         }
         else if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
         {
-            await WriteJsonAsync(affectedProjectPaths, options.OutputProperties, projectInfos, outputPath, log, cancellationToken);
+            await WriteJsonAsync(affectedProjectPaths, options.OutputProperties, options.OutputTargetFrameworks, projectInfos, outputPath, log, cancellationToken);
         }
         else if (string.Equals(extension, ".txt", StringComparison.OrdinalIgnoreCase))
         {
@@ -397,6 +397,7 @@ internal static class OutputWriter
     private static async Task WriteJsonAsync(
         IReadOnlyList<FullPath> affectedProjectPaths,
         string[] propertyNames,
+        bool writeTargetFrameworks,
         IReadOnlyDictionary<string, ProjectInfo>? projectInfos,
         FullPath outputPath,
         TextWriter log,
@@ -410,14 +411,14 @@ internal static class OutputWriter
             .ToArray();
 
         using var stream = File.Create(outputPath);
-        if (propertyNames.Length == 0)
+        if (propertyNames.Length == 0 && !writeTargetFrameworks)
         {
             var relativePaths = orderedProjects.Select(p => ToRelativePath(p, outputDir)).ToArray();
             await JsonSerializer.SerializeAsync(stream, relativePaths, JsonSerializerOptions.Default, cancellationToken);
         }
         else
         {
-            // With --output-property, each item is an object with the path and the requested properties
+            // With --output-property or --output-target-frameworks, each item is an object with the path and the requested values
             await using var writer = new Utf8JsonWriter(stream);
             writer.WriteStartArray();
             foreach (var project in orderedProjects)
@@ -430,13 +431,28 @@ internal static class OutputWriter
 
                 writer.WriteStartObject();
                 writer.WriteString("path", ToRelativePath(project, outputDir));
-                writer.WriteStartObject("properties");
-                foreach (var propertyName in propertyNames)
+                if (writeTargetFrameworks)
                 {
-                    writer.WriteString(propertyName, properties is not null && properties.TryGetValue(propertyName, out var value) ? value : "");
+                    writer.WriteStartArray("targetFrameworks");
+                    foreach (var targetFramework in GetTargetFrameworks(properties))
+                    {
+                        writer.WriteStringValue(targetFramework);
+                    }
+
+                    writer.WriteEndArray();
                 }
 
-                writer.WriteEndObject();
+                if (propertyNames.Length > 0)
+                {
+                    writer.WriteStartObject("properties");
+                    foreach (var propertyName in propertyNames)
+                    {
+                        writer.WriteString(propertyName, properties is not null && properties.TryGetValue(propertyName, out var value) ? value : "");
+                    }
+
+                    writer.WriteEndObject();
+                }
+
                 writer.WriteEndObject();
             }
 
@@ -445,6 +461,24 @@ internal static class OutputWriter
         }
 
         log.WriteLine($"JSON file contains {affectedProjectPaths.Count} project(s)");
+    }
+
+    /// <summary>
+    /// Same values as the <c>GetTargetFrameworks</c> target of the .NET SDK: <c>TargetFrameworks</c>, or <c>TargetFramework</c> for a project that is not multi-targeted.
+    /// </summary>
+    private static string[] GetTargetFrameworks(IReadOnlyDictionary<string, string>? properties)
+    {
+        if (properties is null)
+            return [];
+
+        var value = properties.TryGetValue("TargetFrameworks", out var targetFrameworks) && !string.IsNullOrWhiteSpace(targetFrameworks)
+            ? targetFrameworks
+            : properties.GetValueOrDefault("TargetFramework", "");
+
+        return value
+            .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     }
 
     private static async Task WriteTxtAsync(

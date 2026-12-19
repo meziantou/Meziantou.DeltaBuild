@@ -166,7 +166,7 @@ internal static class DeltaBuildEngine
             .ToList();
         var request = new ProjectEvaluationRequest(
             pendingOutputs.Select(o => o.Options.WhereCondition).OfType<string>().Distinct(StringComparer.Ordinal).ToArray(),
-            pendingOutputs.SelectMany(o => o.Options.OutputProperties).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+            pendingOutputs.SelectMany(o => o.Options.OutputTargetFrameworks ? [.. o.Options.OutputProperties, "TargetFrameworks", "TargetFramework"] : o.Options.OutputProperties).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
 
         log.WriteLine($"Analyzing projects using engine: {options.Engine}");
         var projectInfos = options.Engine switch
@@ -277,7 +277,7 @@ internal static class DeltaBuildEngine
         {
             log.WriteLine($"Full rebuild triggered by global file '{fullRebuildTriggerFile}'.");
 
-            if (!options.TestProjectsOnly && options.WhereCondition is null && options.OutputProperties.Length == 0)
+            if (!options.TestProjectsOnly && options.WhereCondition is null && options.OutputProperties.Length == 0 && !options.OutputTargetFrameworks)
             {
                 foreach (var projectPath in projectPaths.OrderBy(p => p, FullPathComparer.Default))
                 {

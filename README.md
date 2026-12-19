@@ -107,6 +107,7 @@ When `--shard-separate` is used, listed projects are spread across shards in dec
 |-----------|-------|---------|-------------|
 | `--outputs` | | *(none)* | Path of a JSON file listing several outputs to write from a single analysis (see [Writing several outputs](#writing-several-outputs)). Cannot be combined with `--output`. |
 | `--output-property` | | *(none)* | Name of an MSBuild property to write for each project of a `.json` output. Repeatable. The JSON output then contains objects instead of strings (see [Output formats](#output-formats)). |
+| `--output-target-frameworks` | | `false` | Write the target frameworks of each project of a `.json` output: `$(TargetFrameworks)`, or `$(TargetFramework)` for a project that is not multi-targeted, like the `GetTargetFrameworks` target of the .NET SDK. The JSON output then contains objects instead of strings (see [Output formats](#output-formats)). |
 | `--repository` | `-r` | `.` (current directory) | Path to the git repository root. |
 | `--head-commit` | | `HEAD` | The head commit SHA to compare. Ignored when `--working-tree` is set. |
 | `--base-commit` | | Auto-detected | The base commit SHA. When omitted, computed via `git merge-base` using `--base-branch`. When head already contains newer commits of the base branch, the base commit is moved to the latest of them (see [How it works](#how-it-works)). Tree SHAs (e.g. the empty tree) are used as is. |
@@ -192,7 +193,7 @@ Computing the changed files is fast, but evaluating the projects can take a whil
 Meziantou.DeltaBuild generate --input dirs.proj --outputs outputs.json --no-output-if-empty --full-rebuild-trigger 'eng/**/*.proj'
 ```
 
-- Each output starts from the options of the command line and overrides the ones it sets: `output` (required), `noOutputIfEmpty`, `include`, `testProjectsOnly`, `where`, `shard`, `totalShards`, `shardSeparate`, `fullRebuildTriggers`, `projectBundles`, `traversalBeforeImport`, `traversalAfterImport`, `traversalSdkVersion`, and `outputProperties`. The values that are lists accept a string or an array of strings.
+- Each output starts from the options of the command line and overrides the ones it sets: `output` (required), `noOutputIfEmpty`, `include`, `testProjectsOnly`, `where`, `shard`, `totalShards`, `shardSeparate`, `fullRebuildTriggers`, `projectBundles`, `traversalBeforeImport`, `traversalAfterImport`, `traversalSdkVersion`, `outputProperties`, and `outputTargetFrameworks`. The values that are lists accept a string or an array of strings.
 - The other options (`--input`, `--repository`, the commits, `--engine`, `--hierarchical-rebuild-trigger`) are shared by all the outputs.
 - The outputs are identical to the ones of separate runs with the same options. Relative `output` paths are resolved from the current directory, like `--output`.
 - A JSON file avoids quoting the MSBuild conditions for the shell.
@@ -204,7 +205,7 @@ Meziantou.DeltaBuild generate --input dirs.proj --outputs outputs.json --no-outp
 | `.sln` | Visual Studio solution (v12) |
 | `.slnx` | XML-based solution (Visual Studio 2022+) |
 | `.proj` | MSBuild Traversal SDK project with `<ProjectReference>` items and an `<IsTraversal>true</IsTraversal>` property. All generated paths are prefixed with `$(MSBuildThisFileDirectory)` for stable path resolution. Automatically imports `<output>.before.proj` and `<output>.after.proj` if they exist, allowing you to inject custom MSBuild logic. |
-| `.json` | JSON array of affected project paths. With `--output-property`, an array of objects: `[{"path": "src/A/A.csproj", "properties": {"TargetFramework": "net10.0"}}]`. The values are those of the evaluation of the project itself, which is the outer build of a multi-targeted project (`TargetFramework` is then empty); a property that is not defined is an empty string. |
+| `.json` | JSON array of affected project paths. With `--output-target-frameworks` or `--output-property`, an array of objects: `[{"path": "src/A/A.csproj", "targetFrameworks": ["net11.0", "net10.0"], "properties": {"OutputType": "Exe"}}]`. `targetFrameworks` is only written with `--output-target-frameworks`, and `properties` only with `--output-property`. The property values are those of the evaluation of the project itself, which is the outer build of a multi-targeted project (`TargetFramework` is then empty); a property that is not defined is an empty string. |
 | `.txt` | One project path per line |
 
 ## Tracked file types

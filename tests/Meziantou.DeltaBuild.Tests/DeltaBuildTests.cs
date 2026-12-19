@@ -6054,6 +6054,7 @@ public sealed class DeltaBuildTests(ITestOutputHelper output) : IAsyncDisposable
                 { "output": "{{(repo.RepositoryPath / "src.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": ["src/**/*.csproj"] },
                 { "output": "{{(repo.RepositoryPath / "other.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": "src/Other/*.csproj" },
                 { "output": "{{(repo.RepositoryPath / "other-or-empty.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": "src/Other/*.csproj", "noOutputIfEmpty": true },
+                { "output": "{{(repo.RepositoryPath / "frameworks.json").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": "src/**/*.csproj", "outputTargetFrameworks": true },
                 { "output": "{{(repo.RepositoryPath / "lib.json").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": "src/**/*.csproj", "where": "'$(OutputType)' != 'Exe'", "outputProperties": ["TargetFramework", "TargetFrameworks"] },
               ]
             }
@@ -6094,6 +6095,9 @@ public sealed class DeltaBuildTests(ITestOutputHelper output) : IAsyncDisposable
             """);
         InlineSnapshot.Validate(await Read("other.txt"), "");
         Assert.False(File.Exists(repo.RepositoryPath / "other-or-empty.txt"));
+        InlineSnapshot.Validate(await Read("frameworks.json"), """
+            [{"path":"src/App/App.csproj","targetFrameworks":["net10.0"]},{"path":"src/Lib/Lib.csproj","targetFrameworks":["net10.0","net11.0"]}]
+            """);
         InlineSnapshot.Validate(await Read("lib.json"), """
             [{"path":"src/Lib/Lib.csproj","properties":{"TargetFramework":"","TargetFrameworks":"net10.0;net11.0"}}]
             """);
@@ -6173,6 +6177,40 @@ public sealed class DeltaBuildTests(ITestOutputHelper output) : IAsyncDisposable
         var content = await File.ReadAllTextAsync(outputPath, TestContext.Current.CancellationToken);
         InlineSnapshot.Validate(content, """
             [{"path":"src/App/App.csproj","properties":{"TargetFramework":"net10.0","TargetFrameworks":""}},{"path":"src/Lib/Lib.csproj","properties":{"TargetFramework":"","TargetFrameworks":"net10.0;net11.0"}},{"path":"tests/Lib.Tests/Lib.Tests.csproj","properties":{"TargetFramework":"net10.0","TargetFrameworks":""}}]
+            """);
+    }
+
+    [Theory]
+    [InlineData("MSBuild")]
+    [InlineData("RoslynWorkspace")]
+    [InlineData("StaticGraph")]
+    public async Task OutputTargetFrameworks_JsonOutputContainsTheTargetFrameworks(string engine)
+    {
+        var repo = await CreateRepositoryAsync();
+        repo.CreateCommit(CreateMultiOutputRepositoryFiles());
+        repo.CreateCommit(
+            ("src/Lib/MyClass.cs", """
+                namespace Lib;
+                public class MyClass { public int Value => 42; }
+                """)
+        );
+
+        var outputPath = repo.RepositoryPath / "output.json";
+        await RunTool(
+            "generate",
+            "--input", repo.RepositoryPath / "dirs.proj",
+            "--output", outputPath,
+            "--repository", repo.RepositoryPath,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--engine", engine,
+            "--hierarchical-rebuild-trigger", "nonexistent-pattern-to-disable-defaults",
+            "--output-target-frameworks",
+            "--output-property", "IsTestProject");
+
+        var content = await File.ReadAllTextAsync(outputPath, TestContext.Current.CancellationToken);
+        InlineSnapshot.Validate(content, """
+            [{"path":"src/App/App.csproj","targetFrameworks":["net10.0"],"properties":{"IsTestProject":""}},{"path":"src/Lib/Lib.csproj","targetFrameworks":["net10.0","net11.0"],"properties":{"IsTestProject":""}},{"path":"tests/Lib.Tests/Lib.Tests.csproj","targetFrameworks":["net10.0"],"properties":{"IsTestProject":"true"}}]
             """);
     }
 

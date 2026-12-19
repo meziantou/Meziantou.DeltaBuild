@@ -24,4 +24,5 @@ internal sealed record DeltaBuildOptions
     public string? TraversalBeforeImport { get; init; }
     public string? TraversalAfterImport { get; init; }
     public string[] OutputProperties { get; init; } = [];
+    public bool OutputTargetFrameworks { get; init; }
 }

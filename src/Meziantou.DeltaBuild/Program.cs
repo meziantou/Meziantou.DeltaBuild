@@ -28,13 +28,18 @@ internal static class Program
 
         var outputsOption = new Option<string?>("--outputs")
         {
-            Description = "Path of a JSON file listing several outputs to write from a single analysis: {\"outputs\": [{\"output\": \"a.json\", \"where\": \"...\"}, ...]}. Each output uses the options of the command line, overridden by the ones it sets (output, noOutputIfEmpty, include, testProjectsOnly, where, shard, totalShards, shardSeparate, fullRebuildTriggers, projectBundles, traversalBeforeImport, traversalAfterImport, traversalSdkVersion, outputProperties). Cannot be combined with --output.",
+            Description = "Path of a JSON file listing several outputs to write from a single analysis: {\"outputs\": [{\"output\": \"a.json\", \"where\": \"...\"}, ...]}. Each output uses the options of the command line, overridden by the ones it sets (output, noOutputIfEmpty, include, testProjectsOnly, where, shard, totalShards, shardSeparate, fullRebuildTriggers, projectBundles, traversalBeforeImport, traversalAfterImport, traversalSdkVersion, outputProperties, outputTargetFrameworks). Cannot be combined with --output.",
         };
 
         var outputPropertyOption = new Option<string[]>("--output-property")
         {
             Description = "Name of an MSBuild property to write for each project in a JSON output (repeatable). The JSON output then contains objects with 'path' and 'properties' instead of strings.",
             AllowMultipleArgumentsPerToken = true,
+        };
+
+        var outputTargetFrameworksOption = new Option<bool>("--output-target-frameworks")
+        {
+            Description = "Write the target frameworks of each project in a JSON output ($(TargetFrameworks), or $(TargetFramework) for a project that is not multi-targeted). The JSON output then contains objects with 'path' and 'targetFrameworks' instead of strings.",
         };
 
         var noOutputIfEmptyOption = new Option<bool>("--no-output-if-empty")
@@ -145,6 +150,7 @@ internal static class Program
             outputOption,
             outputsOption,
             outputPropertyOption,
+            outputTargetFrameworksOption,
             noOutputIfEmptyOption,
             repositoryOption,
             headCommitOption,
@@ -192,6 +198,7 @@ internal static class Program
                 TraversalSdkVersion = parseResult.GetValue(traversalSdkVersionOption),
                 TraversalAfterImport = parseResult.GetValue(traversalAfterImportOption),
                 OutputProperties = parseResult.GetValue(outputPropertyOption) ?? [],
+                OutputTargetFrameworks = parseResult.GetValue(outputTargetFrameworksOption),
             };
 
             var outputsPath = parseResult.GetValue(outputsOption);
