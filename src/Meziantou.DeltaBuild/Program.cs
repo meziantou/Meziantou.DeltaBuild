@@ -23,8 +23,23 @@ internal static class Program
 
         var outputOption = new Option<string>("--output", "-o")
         {
-            Description = "Path for the output file (SLN, SLNX, or Traversal SDK). Format is inferred from extension.",
-            Required = true,
+            Description = "Path for the output file (SLN, SLNX, or Traversal SDK). Format is inferred from extension. Required unless --outputs is used.",
+        };
+
+        var outputsOption = new Option<string?>("--outputs")
+        {
+            Description = "Path of a JSON file listing several outputs to write from a single analysis: {\"outputs\": [{\"output\": \"a.json\", \"where\": \"...\"}, ...]}. Each output uses the options of the command line, overridden by the ones it sets (output, noOutputIfEmpty, include, testProjectsOnly, where, shard, totalShards, shardSeparate, fullRebuildTriggers, projectBundles, traversalBeforeImport, traversalAfterImport, traversalSdkVersion, outputProperties, outputTargetFrameworks). Cannot be combined with --output.",
+        };
+
+        var outputPropertyOption = new Option<string[]>("--output-property")
+        {
+            Description = "Name of an MSBuild property to write for each project in a JSON output (repeatable). The JSON output then contains objects with 'path' and 'properties' instead of strings.",
+            AllowMultipleArgumentsPerToken = true,
+        };
+
+        var outputTargetFrameworksOption = new Option<bool>("--output-target-frameworks")
+        {
+            Description = "Write the target frameworks of each project in a JSON output ($(TargetFrameworks), or $(TargetFramework) for a project that is not multi-targeted). The JSON output then contains objects with 'path' and 'targetFrameworks' instead of strings.",
         };
 
         var noOutputIfEmptyOption = new Option<bool>("--no-output-if-empty")
@@ -133,6 +148,9 @@ internal static class Program
         {
             inputOption,
             outputOption,
+            outputsOption,
+            outputPropertyOption,
+            outputTargetFrameworksOption,
             noOutputIfEmptyOption,
             repositoryOption,
             headCommitOption,
@@ -159,7 +177,7 @@ internal static class Program
             var options = new DeltaBuildOptions
             {
                 InputPath = parseResult.GetValue(inputOption)!,
-                OutputPath = parseResult.GetValue(outputOption)!,
+                OutputPath = parseResult.GetValue(outputOption) ?? "",
                 NoOutputIfEmpty = parseResult.GetValue(noOutputIfEmptyOption),
                 RepositoryPath = parseResult.GetValue(repositoryOption)!,
                 HeadCommit = parseResult.GetValue(headCommitOption),
@@ -179,9 +197,24 @@ internal static class Program
                 TraversalBeforeImport = parseResult.GetValue(traversalBeforeImportOption),
                 TraversalSdkVersion = parseResult.GetValue(traversalSdkVersionOption),
                 TraversalAfterImport = parseResult.GetValue(traversalAfterImportOption),
+                OutputProperties = parseResult.GetValue(outputPropertyOption) ?? [],
+                OutputTargetFrameworks = parseResult.GetValue(outputTargetFrameworksOption),
             };
 
-            return await DeltaBuildEngine.RunAsync(options, Console.Out, cancellationToken);
+            var outputsPath = parseResult.GetValue(outputsOption);
+            if (outputsPath is null)
+            {
+                if (string.IsNullOrEmpty(options.OutputPath))
+                    throw new InvalidOperationException("Option '--output' is required unless --outputs is used.");
+
+                return await DeltaBuildEngine.RunAsync(options, Console.Out, cancellationToken);
+            }
+
+            if (!string.IsNullOrEmpty(options.OutputPath))
+                throw new InvalidOperationException("The --output and --outputs options cannot be combined.");
+
+            var outputs = OutputsConfiguration.Read(outputsPath, options);
+            return await DeltaBuildEngine.RunAsync(options, outputs, Console.Out, cancellationToken);
         });
 
         var rootCommand = new RootCommand("Delta Build — incremental CI build tool")

@@ -1,6 +1,6 @@
 namespace Meziantou.DeltaBuild;
 
-internal sealed class DeltaBuildOptions
+internal sealed record DeltaBuildOptions
 {
     public required string InputPath { get; init; }
     public required string OutputPath { get; init; }
@@ -23,4 +23,6 @@ internal sealed class DeltaBuildOptions
     public string? TraversalSdkVersion { get; init; }
     public string? TraversalBeforeImport { get; init; }
     public string? TraversalAfterImport { get; init; }
+    public string[] OutputProperties { get; init; } = [];
+    public bool OutputTargetFrameworks { get; init; }
 }

@@ -17,13 +17,25 @@ internal static class DeltaBuildEngine
         "**/.editorconfig",
     ];
 
-    public static async Task<int> RunAsync(DeltaBuildOptions options, TextWriter log, CancellationToken cancellationToken)
+    public static Task<int> RunAsync(DeltaBuildOptions options, TextWriter log, CancellationToken cancellationToken)
     {
-        ValidateShardOptions(options);
+        return RunAsync(options, [options], log, cancellationToken);
+    }
 
-        if (options.WhereCondition is not null)
+    /// <summary>
+    /// Computes the changed files and evaluates the projects once, then writes one output per item of <paramref name="outputs"/>.
+    /// The shared settings (input, repository, commits, engine, hierarchical triggers) are read from <paramref name="options"/>.
+    /// </summary>
+    public static async Task<int> RunAsync(DeltaBuildOptions options, IReadOnlyList<DeltaBuildOptions> outputs, TextWriter log, CancellationToken cancellationToken)
+    {
+        foreach (var output in outputs)
         {
-            ProjectCondition.Validate(options.WhereCondition);
+            ValidateShardOptions(output);
+
+            if (output.WhereCondition is not null)
+            {
+                ProjectCondition.Validate(output.WhereCondition);
+            }
         }
 
         var repositoryPath = FullPath.FromPath(options.RepositoryPath);
@@ -111,8 +123,96 @@ internal static class DeltaBuildEngine
         var input = await InputReader.ReadAsync(options.InputPath, cancellationToken);
         log.WriteLine($"Input format: {input.Format}, {input.ProjectAbsolutePaths.Count} project(s)");
 
+        var isMultiOutput = outputs.Count > 1 || !ReferenceEquals(outputs[0], options);
+        var pendingOutputs = new List<OutputState>(outputs.Count);
+        foreach (var output in outputs)
+        {
+            if (isMultiOutput)
+            {
+                log.WriteLine($"Output '{output.OutputPath}':");
+            }
+
+            var state = await PrepareOutputAsync(output, input, changedFiles, repositoryPath, log, cancellationToken);
+            if (state is not null)
+            {
+                pendingOutputs.Add(state);
+            }
+        }
+
+        if (pendingOutputs.Count == 0)
+            return 0;
+
+        // Step 7: Build project graph and analyze, once for all the outputs
+        var normalizedChangedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var changedFilePathByNormalizedPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in changedFiles)
+        {
+            var normalizedFile = file.Replace('\\', '/');
+            var absolutePath = FullPath.Combine(repositoryPath, normalizedFile);
+            var normalizedAbsolutePath = ProjectGraphAnalyzer.NormalizePath(absolutePath);
+
+            normalizedChangedFiles.Add(normalizedAbsolutePath);
+            changedFilePathByNormalizedPath.TryAdd(normalizedAbsolutePath, normalizedFile);
+        }
+
+        var changedPackagesByCentralPackageFile = await GetChangedPackagesByCentralPackageFileAsync(
+            changedFilePathByNormalizedPath, repositoryPath, baseCommit, headCommit, log, cancellationToken);
+
+        // The graph of the union of the project sets contains the graph of each set: a path between two projects
+        // of a set only goes through the references of the projects of this set.
+        var analyzedProjectPaths = pendingOutputs
+            .SelectMany(o => o.ProjectPaths)
+            .Distinct(FullPathComparer.Default)
+            .ToList();
+        var request = new ProjectEvaluationRequest(
+            pendingOutputs.Select(o => o.Options.WhereCondition).OfType<string>().Distinct(StringComparer.Ordinal).ToArray(),
+            pendingOutputs.SelectMany(o => o.Options.OutputTargetFrameworks ? [.. o.Options.OutputProperties, "TargetFrameworks", "TargetFramework"] : o.Options.OutputProperties).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+
+        log.WriteLine($"Analyzing projects using engine: {options.Engine}");
+        var projectInfos = options.Engine switch
+        {
+            AnalysisEngine.StaticGraph => StaticGraphProjectAnalyzer.Analyze(input.InputFilePath, normalizedChangedFiles, request, log),
+            AnalysisEngine.RoslynWorkspace => await WorkspaceProjectAnalyzer.AnalyzeAsync(analyzedProjectPaths, normalizedChangedFiles, request, log, cancellationToken),
+            _ => ProjectGraphAnalyzer.Analyze(analyzedProjectPaths, normalizedChangedFiles, request, log),
+        };
+
+        var hierarchicalTriggerPatterns = options.HierarchicalRebuildTriggerPatterns.Length > 0
+            ? options.HierarchicalRebuildTriggerPatterns
+            : DefaultHierarchicalRebuildTriggerPatterns;
+
+        foreach (var state in pendingOutputs)
+        {
+            if (isMultiOutput)
+            {
+                log.WriteLine($"Output '{state.Options.OutputPath}':");
+            }
+
+            // Step 6b: Check hierarchical-rebuild triggers (affects only projects in the same folder hierarchy)
+            var hierarchicallyAffectedProjects = GetHierarchicallyAffectedProjects(
+                changedFiles, hierarchicalTriggerPatterns, state.ProjectPaths, repositoryPath);
+
+            await WriteAffectedProjectsAsync(
+                state, input, projectInfos, hierarchicallyAffectedProjects, changedFilePathByNormalizedPath, changedPackagesByCentralPackageFile, repositoryPath, log, cancellationToken);
+        }
+
+        return 0;
+    }
+
+    private sealed record OutputState(DeltaBuildOptions Options, List<FullPath> ProjectPaths, string? FullRebuildTriggerFile);
+
+    /// <summary>
+    /// Runs the steps that don't need the project evaluations. Returns <see langword="null"/> when the output is already written.
+    /// </summary>
+    private static async Task<OutputState?> PrepareOutputAsync(
+        DeltaBuildOptions options,
+        InputModel input,
+        IReadOnlyList<string> changedFiles,
+        FullPath repositoryPath,
+        TextWriter log,
+        CancellationToken cancellationToken)
+    {
         // Step 4: Filter projects by --include globs if provided
-        var projectPaths = input.ProjectAbsolutePaths;
+        var projectPaths = input.ProjectAbsolutePaths.ToList();
         if (options.IncludePatterns.Length > 0)
         {
             projectPaths = FilterProjectsByGlobs(projectPaths, options.IncludePatterns, repositoryPath);
@@ -122,8 +222,8 @@ internal static class DeltaBuildEngine
         if (projectPaths.Count == 0)
         {
             log.WriteLine("No projects to analyze after filtering.");
-            await OutputWriter.WriteAsync(options, input, [], log, cancellationToken);
-            return 0;
+            await OutputWriter.WriteAsync(options, input, [], null, log, cancellationToken);
+            return null;
         }
 
         // Step 5: Skip projects whose files don't exist on disk
@@ -154,16 +254,16 @@ internal static class DeltaBuildEngine
             if (projectPaths.Count == 0)
             {
                 log.WriteLine("No projects to analyze after removing missing projects.");
-                await OutputWriter.WriteAsync(options, input, [], log, cancellationToken);
-                return 0;
+                await OutputWriter.WriteAsync(options, input, [], null, log, cancellationToken);
+                return null;
             }
         }
 
         if (changedFiles.Count == 0)
         {
             log.WriteLine("No changed files detected. Skipping project graph analysis.");
-            await OutputWriter.WriteAsync(options, input, [], log, cancellationToken);
-            return 0;
+            await OutputWriter.WriteAsync(options, input, [], null, log, cancellationToken);
+            return null;
         }
 
         // Step 6: Check full-rebuild triggers (affects ALL projects)
@@ -177,7 +277,7 @@ internal static class DeltaBuildEngine
         {
             log.WriteLine($"Full rebuild triggered by global file '{fullRebuildTriggerFile}'.");
 
-            if (!options.TestProjectsOnly && options.WhereCondition is null)
+            if (!options.TestProjectsOnly && options.WhereCondition is null && options.OutputProperties.Length == 0 && !options.OutputTargetFrameworks)
             {
                 foreach (var projectPath in projectPaths.OrderBy(p => p, FullPathComparer.Default))
                 {
@@ -185,42 +285,28 @@ internal static class DeltaBuildEngine
                     log.WriteLine($"  Adding project '{projectDisplayPath}' because global file '{fullRebuildTriggerFile}' changed.");
                 }
 
-                await OutputWriter.WriteAsync(options, input, projectPaths, log, cancellationToken);
-                return 0;
+                await OutputWriter.WriteAsync(options, input, projectPaths, null, log, cancellationToken);
+                return null;
             }
         }
 
-        // Step 6b: Check hierarchical-rebuild triggers (affects only projects in the same folder hierarchy)
-        var hierarchicalTriggerPatterns = options.HierarchicalRebuildTriggerPatterns.Length > 0
-            ? options.HierarchicalRebuildTriggerPatterns
-            : DefaultHierarchicalRebuildTriggerPatterns;
+        return new OutputState(options, projectPaths, fullRebuildTriggerFile);
+    }
 
-        var hierarchicallyAffectedProjects = GetHierarchicallyAffectedProjects(
-            changedFiles, hierarchicalTriggerPatterns, projectPaths, repositoryPath);
-
-        // Step 7: Build project graph and analyze
-        var normalizedChangedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var changedFilePathByNormalizedPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in changedFiles)
-        {
-            var normalizedFile = file.Replace('\\', '/');
-            var absolutePath = FullPath.Combine(repositoryPath, normalizedFile);
-            var normalizedAbsolutePath = ProjectGraphAnalyzer.NormalizePath(absolutePath);
-
-            normalizedChangedFiles.Add(normalizedAbsolutePath);
-            changedFilePathByNormalizedPath.TryAdd(normalizedAbsolutePath, normalizedFile);
-        }
-
-        var changedPackagesByCentralPackageFile = await GetChangedPackagesByCentralPackageFileAsync(
-            changedFilePathByNormalizedPath, repositoryPath, baseCommit, headCommit, log, cancellationToken);
-
-        log.WriteLine($"Analyzing projects using engine: {options.Engine}");
-        var projectInfos = options.Engine switch
-        {
-            AnalysisEngine.StaticGraph => StaticGraphProjectAnalyzer.Analyze(input.InputFilePath, normalizedChangedFiles, options.WhereCondition, log),
-            AnalysisEngine.RoslynWorkspace => await WorkspaceProjectAnalyzer.AnalyzeAsync(projectPaths, normalizedChangedFiles, options.WhereCondition, log, cancellationToken),
-            _ => ProjectGraphAnalyzer.Analyze(projectPaths, normalizedChangedFiles, options.WhereCondition, log),
-        };
+    private static async Task WriteAffectedProjectsAsync(
+        OutputState state,
+        InputModel input,
+        Dictionary<string, ProjectInfo> projectInfos,
+        Dictionary<string, string> hierarchicallyAffectedProjects,
+        Dictionary<string, string> changedFilePathByNormalizedPath,
+        Dictionary<string, HashSet<string>?> changedPackagesByCentralPackageFile,
+        FullPath repositoryPath,
+        TextWriter log,
+        CancellationToken cancellationToken)
+    {
+        var options = state.Options;
+        var projectPaths = state.ProjectPaths;
+        var fullRebuildTriggerFile = state.FullRebuildTriggerFile;
 
         if (fullRebuildTriggerFile is not null)
         {
@@ -235,7 +321,7 @@ internal static class DeltaBuildEngine
 
             if (options.WhereCondition is not null)
             {
-                fullRebuildAffectedProjects = FilterToProjectsMatchingWhereCondition(fullRebuildAffectedProjects, projectInfos, log);
+                fullRebuildAffectedProjects = FilterToProjectsMatchingWhereCondition(fullRebuildAffectedProjects, projectInfos, options.WhereCondition, log);
             }
 
             foreach (var projectPath in fullRebuildAffectedProjects)
@@ -244,8 +330,8 @@ internal static class DeltaBuildEngine
                 log.WriteLine($"  Adding project '{projectDisplayPath}' because global file '{fullRebuildTriggerFile}' changed.");
             }
 
-            await OutputWriter.WriteAsync(options, input, fullRebuildAffectedProjects, log, cancellationToken);
-            return 0;
+            await OutputWriter.WriteAsync(options, input, fullRebuildAffectedProjects, projectInfos, log, cancellationToken);
+            return;
         }
 
         // For SingleProject input, include all projects discovered by the graph as candidates.
@@ -403,7 +489,7 @@ internal static class DeltaBuildEngine
 
         if (options.WhereCondition is not null)
         {
-            affectedInputProjects = FilterToProjectsMatchingWhereCondition(affectedInputProjects, projectInfos, log);
+            affectedInputProjects = FilterToProjectsMatchingWhereCondition(affectedInputProjects, projectInfos, options.WhereCondition, log);
         }
 
         foreach (var project in affectedInputProjects)
@@ -422,9 +508,7 @@ internal static class DeltaBuildEngine
         }
 
         // Step 10: Write output
-        await OutputWriter.WriteAsync(options, input, affectedInputProjects, log, cancellationToken);
-
-        return 0;
+        await OutputWriter.WriteAsync(options, input, affectedInputProjects, projectInfos, log, cancellationToken);
     }
 
     /// <summary>
@@ -633,6 +717,7 @@ internal static class DeltaBuildEngine
     private static List<FullPath> FilterToProjectsMatchingWhereCondition(
         List<FullPath> projectPaths,
         Dictionary<string, ProjectInfo> projectInfos,
+        string? whereCondition,
         TextWriter log)
     {
         var result = new List<FullPath>(projectPaths.Count);
@@ -640,7 +725,7 @@ internal static class DeltaBuildEngine
         {
             var normalizedProjectPath = ProjectGraphAnalyzer.NormalizePath(projectPath);
             if (projectInfos.TryGetValue(normalizedProjectPath, out var projectInfo) &&
-                projectInfo.MatchesWhereCondition)
+                projectInfo.MatchesWhereCondition(whereCondition))
             {
                 result.Add(projectPath);
             }
