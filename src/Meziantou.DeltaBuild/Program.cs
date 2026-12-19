@@ -28,7 +28,7 @@ internal static class Program
 
         var outputsOption = new Option<string?>("--outputs")
         {
-            Description = "Path of a JSON file listing several outputs to write from a single analysis: {\"outputs\": [{\"output\": \"a.json\", \"where\": \"...\"}, ...]}. Each output uses the options of the command line, overridden by the ones it sets (output, noOutputIfEmpty, include, testProjectsOnly, where, shard, totalShards, shardSeparate, fullRebuildTriggers, projectBundles, traversalBeforeImport, traversalAfterImport, traversalSdkVersion, outputProperties, outputTargetFrameworks). Cannot be combined with --output.",
+            Description = "Path of a JSON file listing several outputs to write from a single analysis: {\"outputs\": [{\"output\": \"a.json\", \"where\": \"...\"}, ...]}. Each output uses the options of the command line, overridden by the ones it sets (output, noOutputIfEmpty, include, testProjectsOnly, where, shard, totalShards, shardSeparate, fullRebuildTriggers, projectBundles, traversalBeforeImport, traversalAfterImport, traversalSdkVersion, outputProperties, outputTargetFrameworks). Relative output paths are resolved from the folder of the file. Cannot be combined with --output.",
         };
 
         var outputPropertyOption = new Option<string[]>("--output-property")

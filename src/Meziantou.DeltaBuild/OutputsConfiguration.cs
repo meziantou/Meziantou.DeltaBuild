@@ -5,6 +5,7 @@ namespace Meziantou.DeltaBuild;
 /// <summary>
 /// Reads the file given to <c>--outputs</c>: a JSON object whose <c>outputs</c> array lists the outputs to write from a single analysis.
 /// Each output starts from the options given on the command line and overrides the ones it sets.
+/// Relative <c>output</c> paths are resolved from the folder containing the file.
 /// </summary>
 internal static class OutputsConfiguration
 {
@@ -59,7 +60,7 @@ internal static class OutputsConfiguration
         {
             options = property.Name switch
             {
-                "output" => options with { OutputPath = outputPath = GetString(path, property) },
+                "output" => options with { OutputPath = outputPath = ResolveOutputPath(path, GetString(path, property)) },
                 "noOutputIfEmpty" => options with { NoOutputIfEmpty = GetBoolean(path, property) },
                 "include" => options with { IncludePatterns = GetStrings(path, property) },
                 "testProjectsOnly" => options with { TestProjectsOnly = GetBoolean(path, property) },
@@ -82,6 +83,18 @@ internal static class OutputsConfiguration
             throw new InvalidOperationException($"Each output of the --outputs file '{path}' must set 'output'.");
 
         return options;
+    }
+
+    /// <summary>
+    /// A relative output path is resolved from the folder containing the configuration file, so the file can be used from any directory.
+    /// </summary>
+    private static string ResolveOutputPath(string configurationPath, string outputPath)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath) || Path.IsPathRooted(outputPath))
+            return outputPath;
+
+        var configurationDirectory = Path.GetDirectoryName(Path.GetFullPath(configurationPath))!;
+        return Path.GetFullPath(Path.Combine(configurationDirectory, outputPath));
     }
 
     private static string GetString(string path, JsonProperty property)

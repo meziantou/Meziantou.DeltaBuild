@@ -6215,6 +6215,46 @@ public sealed class DeltaBuildTests(ITestOutputHelper output) : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Outputs_RelativeOutputPathsAreResolvedFromTheConfigurationFile()
+    {
+        var repo = await CreateRepositoryAsync();
+        repo.CreateCommit(CreateMultiOutputRepositoryFiles());
+        repo.CreateCommit(
+            ("src/Lib/MyClass.cs", """
+                namespace Lib;
+                public class MyClass { public int Value => 42; }
+                """)
+        );
+
+        var configPath = repo.RepositoryPath / "eng" / "outputs.json";
+        Directory.CreateDirectory(configPath.Parent);
+        await File.WriteAllTextAsync(configPath, """
+            {
+              "outputs": [
+                { "output": "aot.txt", "where": "'$(PublishAot)' == 'true'" },
+                { "output": "../artifacts/tests.json", "testProjectsOnly": true }
+              ]
+            }
+            """, TestContext.Current.CancellationToken);
+
+        await RunTool(
+            "generate",
+            "--input", repo.RepositoryPath / "dirs.proj",
+            "--outputs", configPath,
+            "--repository", repo.RepositoryPath,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--hierarchical-rebuild-trigger", "nonexistent-pattern-to-disable-defaults");
+
+        InlineSnapshot.Validate((await File.ReadAllTextAsync(repo.RepositoryPath / "eng" / "aot.txt", TestContext.Current.CancellationToken)).Trim(), """
+            ../src/App/App.csproj
+            """);
+        InlineSnapshot.Validate(await File.ReadAllTextAsync(repo.RepositoryPath / "artifacts" / "tests.json", TestContext.Current.CancellationToken), """
+            ["../tests/Lib.Tests/Lib.Tests.csproj"]
+            """);
+    }
+
+    [Fact]
     public async Task OutputsAndOutput_FailsWithClearError()
     {
         var result = await ToolRunner.RunToolRawAsync(

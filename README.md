@@ -195,7 +195,7 @@ Meziantou.DeltaBuild generate --input dirs.proj --outputs outputs.json --no-outp
 
 - Each output starts from the options of the command line and overrides the ones it sets: `output` (required), `noOutputIfEmpty`, `include`, `testProjectsOnly`, `where`, `shard`, `totalShards`, `shardSeparate`, `fullRebuildTriggers`, `projectBundles`, `traversalBeforeImport`, `traversalAfterImport`, `traversalSdkVersion`, `outputProperties`, and `outputTargetFrameworks`. The values that are lists accept a string or an array of strings.
 - The other options (`--input`, `--repository`, the commits, `--engine`, `--hierarchical-rebuild-trigger`) are shared by all the outputs.
-- The outputs are identical to the ones of separate runs with the same options. Relative `output` paths are resolved from the current directory, like `--output`.
+- The outputs are identical to the ones of separate runs with the same options. Relative `output` paths are resolved from the folder containing the `--outputs` file, not from the current directory.
 - A JSON file avoids quoting the MSBuild conditions for the shell.
 
 ## Output formats
