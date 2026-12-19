@@ -11,7 +11,16 @@ internal sealed class ProjectInfo
     public required HashSet<string> ReferencedProjectPaths { get; init; }
     public required HashSet<string> ReferencingProjectPaths { get; init; }
     public required bool IsTestProject { get; init; }
-    public required bool MatchesWhereCondition { get; init; }
+
+    /// <summary>
+    /// The <c>--where</c> conditions that are true for at least one evaluation of the project.
+    /// </summary>
+    public required IReadOnlySet<string> MatchedWhereConditions { get; init; }
+
+    /// <summary>
+    /// The values of the requested MSBuild properties (<c>--output-property</c>), read from the evaluation of the project itself (the outer build of a multi-targeted project).
+    /// </summary>
+    public required IReadOnlyDictionary<string, string> Properties { get; init; }
 
     /// <summary>
     /// The IDs of the packages referenced by the project (<c>PackageReference</c> and <c>PackageDownload</c> items),
@@ -28,6 +37,8 @@ internal sealed class ProjectInfo
     /// The path of the NuGet assets file (<c>project.assets.json</c>) of the project, if known.
     /// </summary>
     public required string? ProjectAssetsFile { get; init; }
+
+    public bool MatchesWhereCondition(string? condition) => condition is null || MatchedWhereConditions.Contains(condition);
 
     public static bool IsTruePropertyValue(string? value)
     {

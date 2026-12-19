@@ -12,7 +12,7 @@ namespace Meziantou.DeltaBuild;
 internal static class ProjectGraphAnalyzer
 {
     /// <param name="changedFiles">The normalized paths of the changed files. Only these files are recorded in <see cref="ProjectInfo.OwnedFiles"/>.</param>
-    public static Dictionary<string, ProjectInfo> Analyze(IReadOnlyList<FullPath> projectPaths, IReadOnlySet<string> changedFiles, string? whereCondition, TextWriter? log = null)
+    public static Dictionary<string, ProjectInfo> Analyze(IReadOnlyList<FullPath> projectPaths, IReadOnlySet<string> changedFiles, ProjectEvaluationRequest request, TextWriter? log = null)
     {
         log?.WriteLine($"Building project graph for {projectPaths.Count} entry point(s)...");
 
@@ -47,7 +47,8 @@ internal static class ProjectGraphAnalyzer
             var referencedProjectPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var referencingProjectPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var isTestProject = false;
-            var matchesWhereCondition = whereCondition is null;
+            var matchedWhereConditions = new HashSet<string>(StringComparer.Ordinal);
+            var properties = request.GetProperties(request.PropertyNames.Count > 0 ? ProjectEvaluationRequest.GetOuterNode(nodes).ProjectInstance : null);
             var packages = new PackageReferenceCollector();
 
             foreach (var node in nodes)
@@ -58,10 +59,7 @@ internal static class ProjectGraphAnalyzer
                     isTestProject = ProjectInfo.IsTruePropertyValue(propertyValue);
                 }
 
-                if (whereCondition is not null && !matchesWhereCondition)
-                {
-                    matchesWhereCondition = ProjectCondition.Evaluate(node.ProjectInstance, whereCondition);
-                }
+                request.EvaluateConditions(node.ProjectInstance, matchedWhereConditions);
 
                 // Extract file items from ProjectInstance
                 try
@@ -113,7 +111,8 @@ internal static class ProjectGraphAnalyzer
                 ReferencedProjectPaths = referencedProjectPaths,
                 ReferencingProjectPaths = referencingProjectPaths,
                 IsTestProject = isTestProject,
-                MatchesWhereCondition = matchesWhereCondition,
+                MatchedWhereConditions = matchedWhereConditions,
+                Properties = properties,
                 PackageReferences = packages.GetPackageReferences(),
                 UsesTransitivePinning = packages.UsesTransitivePinning,
                 ProjectAssetsFile = packages.ProjectAssetsFile,

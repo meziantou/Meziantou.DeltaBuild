@@ -5951,4 +5951,272 @@ public sealed class DeltaBuildTests(ITestOutputHelper output) : IAsyncDisposable
             src/Lib1/Lib1.csproj
             """);
     }
+
+    private static (string Path, string Content)[] CreateMultiOutputRepositoryFiles()
+    {
+        return
+        [
+            ("global.json", """
+                {
+                  "msbuild-sdks": {
+                    "Microsoft.Build.Traversal": "4.1.82"
+                  }
+                }
+                """),
+            ("src/Lib/Lib.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+                  </PropertyGroup>
+                </Project>
+                """),
+            ("src/Lib/MyClass.cs", """
+                namespace Lib;
+                public class MyClass { }
+                """),
+            ("src/App/App.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <OutputType>Exe</OutputType>
+                    <PublishAot>true</PublishAot>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <ProjectReference Include="../Lib/Lib.csproj" />
+                  </ItemGroup>
+                </Project>
+                """),
+            ("src/App/Program.cs", """
+                Console.WriteLine("App");
+                """),
+            ("src/Other/Other.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """),
+            ("src/Other/Other.cs", """
+                namespace Other;
+                public class Other { }
+                """),
+            ("tests/Lib.Tests/Lib.Tests.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <IsTestProject>true</IsTestProject>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <ProjectReference Include="../../src/Lib/Lib.csproj" />
+                  </ItemGroup>
+                </Project>
+                """),
+            ("tests/Lib.Tests/Tests.cs", """
+                namespace Lib.Tests;
+                public class Tests { }
+                """),
+            ("dirs.proj", """
+                <Project Sdk="Microsoft.Build.Traversal">
+                  <ItemGroup>
+                    <ProjectReference Include="src/Lib/Lib.csproj" />
+                    <ProjectReference Include="src/App/App.csproj" />
+                    <ProjectReference Include="src/Other/Other.csproj" />
+                    <ProjectReference Include="tests/Lib.Tests/Lib.Tests.csproj" />
+                  </ItemGroup>
+                </Project>
+                """),
+        ];
+    }
+
+    [Theory]
+    [InlineData("MSBuild")]
+    [InlineData("RoslynWorkspace")]
+    [InlineData("StaticGraph")]
+    public async Task Outputs_WritesEachOutputWithItsOwnFilters(string engine)
+    {
+        var repo = await CreateRepositoryAsync();
+        repo.CreateCommit(CreateMultiOutputRepositoryFiles());
+        repo.CreateCommit(
+            ("src/Lib/MyClass.cs", """
+                namespace Lib;
+                public class MyClass { public int Value => 42; }
+                """)
+        );
+
+        var configPath = repo.RepositoryPath / "outputs.json";
+        await File.WriteAllTextAsync(configPath, $$"""
+            {
+              "outputs": [
+                { "output": "{{(repo.RepositoryPath / "all.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}" },
+                { "output": "{{(repo.RepositoryPath / "aot.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "where": "'$(PublishAot)' == 'true'" },
+                { "output": "{{(repo.RepositoryPath / "not-aot.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "where": "'$(PublishAot)' != 'true'" },
+                { "output": "{{(repo.RepositoryPath / "tests.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "testProjectsOnly": true },
+                { "output": "{{(repo.RepositoryPath / "src.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": ["src/**/*.csproj"] },
+                { "output": "{{(repo.RepositoryPath / "other.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": "src/Other/*.csproj" },
+                { "output": "{{(repo.RepositoryPath / "other-or-empty.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": "src/Other/*.csproj", "noOutputIfEmpty": true },
+                { "output": "{{(repo.RepositoryPath / "lib.json").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": "src/**/*.csproj", "where": "'$(OutputType)' != 'Exe'", "outputProperties": ["TargetFramework", "TargetFrameworks"] },
+              ]
+            }
+            """, TestContext.Current.CancellationToken);
+
+        var stdout = await RunTool(
+            "generate",
+            "--input", repo.RepositoryPath / "dirs.proj",
+            "--outputs", configPath,
+            "--repository", repo.RepositoryPath,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--engine", engine,
+            "--hierarchical-rebuild-trigger", "nonexistent-pattern-to-disable-defaults");
+
+        Assert.Equal(1, CountOccurrences(stdout, "Analyzing projects using engine"));
+
+        async Task<string> Read(string name) => (await File.ReadAllTextAsync(repo.RepositoryPath / name, TestContext.Current.CancellationToken)).Trim();
+
+        InlineSnapshot.Validate(await Read("all.txt"), """
+            src/App/App.csproj
+            src/Lib/Lib.csproj
+            tests/Lib.Tests/Lib.Tests.csproj
+            """);
+        InlineSnapshot.Validate(await Read("aot.txt"), """
+            src/App/App.csproj
+            """);
+        InlineSnapshot.Validate(await Read("not-aot.txt"), """
+            src/Lib/Lib.csproj
+            tests/Lib.Tests/Lib.Tests.csproj
+            """);
+        InlineSnapshot.Validate(await Read("tests.txt"), """
+            tests/Lib.Tests/Lib.Tests.csproj
+            """);
+        InlineSnapshot.Validate(await Read("src.txt"), """
+            src/App/App.csproj
+            src/Lib/Lib.csproj
+            """);
+        InlineSnapshot.Validate(await Read("other.txt"), "");
+        Assert.False(File.Exists(repo.RepositoryPath / "other-or-empty.txt"));
+        InlineSnapshot.Validate(await Read("lib.json"), """
+            [{"path":"src/Lib/Lib.csproj","properties":{"TargetFramework":"","TargetFrameworks":"net10.0;net11.0"}}]
+            """);
+    }
+
+    [Fact]
+    public async Task Outputs_FullRebuildTriggerOnlyAppliesToItsOutput()
+    {
+        var repo = await CreateRepositoryAsync();
+        repo.CreateCommit(CreateMultiOutputRepositoryFiles());
+        repo.CreateCommit(
+            ("eng/Trimmable.targets", """
+                <Project />
+                """)
+        );
+
+        var configPath = repo.RepositoryPath / "outputs.json";
+        await File.WriteAllTextAsync(configPath, $$"""
+            {
+              "outputs": [
+                { "output": "{{(repo.RepositoryPath / "all.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "noOutputIfEmpty": false },
+                { "output": "{{(repo.RepositoryPath / "trimmable.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "include": "src/**/*.csproj", "fullRebuildTriggers": ["eng/Trimmable.targets"] },
+                { "output": "{{(repo.RepositoryPath / "tests.txt").Value.Replace("\\", "/", StringComparison.Ordinal)}}", "testProjectsOnly": true, "fullRebuildTriggers": "eng/**" }
+              ]
+            }
+            """, TestContext.Current.CancellationToken);
+
+        await RunTool(
+            "generate",
+            "--input", repo.RepositoryPath / "dirs.proj",
+            "--outputs", configPath,
+            "--no-output-if-empty",
+            "--repository", repo.RepositoryPath,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--hierarchical-rebuild-trigger", "nonexistent-pattern-to-disable-defaults");
+
+        InlineSnapshot.Validate((await File.ReadAllTextAsync(repo.RepositoryPath / "all.txt", TestContext.Current.CancellationToken)).Trim(), "");
+        InlineSnapshot.Validate((await File.ReadAllTextAsync(repo.RepositoryPath / "trimmable.txt", TestContext.Current.CancellationToken)).Trim(), """
+            src/App/App.csproj
+            src/Lib/Lib.csproj
+            src/Other/Other.csproj
+            """);
+        InlineSnapshot.Validate((await File.ReadAllTextAsync(repo.RepositoryPath / "tests.txt", TestContext.Current.CancellationToken)).Trim(), """
+            tests/Lib.Tests/Lib.Tests.csproj
+            """);
+    }
+
+    [Theory]
+    [InlineData("MSBuild")]
+    [InlineData("RoslynWorkspace")]
+    [InlineData("StaticGraph")]
+    public async Task OutputProperty_JsonOutputContainsTheProjectProperties(string engine)
+    {
+        var repo = await CreateRepositoryAsync();
+        repo.CreateCommit(CreateMultiOutputRepositoryFiles());
+        repo.CreateCommit(
+            ("src/Lib/MyClass.cs", """
+                namespace Lib;
+                public class MyClass { public int Value => 42; }
+                """)
+        );
+
+        var outputPath = repo.RepositoryPath / "output.json";
+        await RunTool(
+            "generate",
+            "--input", repo.RepositoryPath / "dirs.proj",
+            "--output", outputPath,
+            "--repository", repo.RepositoryPath,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--engine", engine,
+            "--hierarchical-rebuild-trigger", "nonexistent-pattern-to-disable-defaults",
+            "--output-property", "TargetFramework",
+            "--output-property", "TargetFrameworks");
+
+        var content = await File.ReadAllTextAsync(outputPath, TestContext.Current.CancellationToken);
+        InlineSnapshot.Validate(content, """
+            [{"path":"src/App/App.csproj","properties":{"TargetFramework":"net10.0","TargetFrameworks":""}},{"path":"src/Lib/Lib.csproj","properties":{"TargetFramework":"","TargetFrameworks":"net10.0;net11.0"}},{"path":"tests/Lib.Tests/Lib.Tests.csproj","properties":{"TargetFramework":"net10.0","TargetFrameworks":""}}]
+            """);
+    }
+
+    [Fact]
+    public async Task OutputsAndOutput_FailsWithClearError()
+    {
+        var result = await ToolRunner.RunToolRawAsync(
+            output,
+            "generate",
+            "--input", "input.proj",
+            "--output", "output.txt",
+            "--outputs", "outputs.json");
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("cannot be combined", result.Stderr + result.Stdout);
+    }
+
+    [Fact]
+    public async Task OutputsWithUnknownOption_FailsWithClearError()
+    {
+        var repo = await CreateRepositoryAsync();
+        var configPath = repo.RepositoryPath / "outputs.json";
+        await File.WriteAllTextAsync(configPath, """{ "outputs": [ { "output": "a.txt", "wher": "true" } ] }""", TestContext.Current.CancellationToken);
+
+        var result = await ToolRunner.RunToolRawAsync(
+            output,
+            "generate",
+            "--input", "input.proj",
+            "--outputs", configPath);
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("unknown option 'wher'", result.Stderr + result.Stdout);
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
+    }
 }

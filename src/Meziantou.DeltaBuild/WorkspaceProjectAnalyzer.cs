@@ -20,7 +20,7 @@ internal static class WorkspaceProjectAnalyzer
     public static async Task<Dictionary<string, ProjectInfo>> AnalyzeAsync(
         IReadOnlyList<FullPath> projectPaths,
         IReadOnlySet<string> changedFiles,
-        string? whereCondition,
+        ProjectEvaluationRequest request,
         TextWriter? log,
         CancellationToken cancellationToken)
     {
@@ -210,8 +210,22 @@ internal static class WorkspaceProjectAnalyzer
 
             // Evaluated outside the try/catch so an invalid condition is reported instead of being ignored.
             // A project that could not be evaluated never matches the condition.
-            var matchesWhereCondition = whereCondition is null ||
-                (projectInstance is not null && MatchesWhereCondition(projectInstance, whereCondition, projectOptions));
+            var matchedWhereConditions = new HashSet<string>(StringComparer.Ordinal);
+            var properties = request.GetProperties(projectInstance);
+            if (projectInstance is not null && request.WhereConditions.Count > 0)
+            {
+                request.EvaluateConditions(projectInstance, matchedWhereConditions);
+
+                // A multi-targeted project is evaluated as its outer build, which doesn't see the properties
+                // set per target framework. Evaluate each target framework like the graph-based engines do.
+                if (request.WhereConditions.Any(c => !matchedWhereConditions.Contains(c)))
+                {
+                    foreach (var targetFrameworkInstance in GetTargetFrameworkInstances(projectInstance, projectOptions))
+                    {
+                        request.EvaluateConditions(targetFrameworkInstance, matchedWhereConditions);
+                    }
+                }
+            }
 
             result[projectPath] = new ProjectInfo
             {
@@ -220,7 +234,8 @@ internal static class WorkspaceProjectAnalyzer
                 ReferencedProjectPaths = referencedProjectPaths,
                 ReferencingProjectPaths = referencingProjectPaths,
                 IsTestProject = isTestProject,
-                MatchesWhereCondition = matchesWhereCondition,
+                MatchedWhereConditions = matchedWhereConditions,
+                Properties = properties,
                 PackageReferences = packages.GetPackageReferences(),
                 UsesTransitivePinning = packages.UsesTransitivePinning,
                 ProjectAssetsFile = packages.ProjectAssetsFile,
@@ -228,22 +243,6 @@ internal static class WorkspaceProjectAnalyzer
         }
 
         return result;
-    }
-
-    private static bool MatchesWhereCondition(ProjectInstance projectInstance, string whereCondition, ProjectOptions projectOptions)
-    {
-        if (ProjectCondition.Evaluate(projectInstance, whereCondition))
-            return true;
-
-        // A multi-targeted project is evaluated as its outer build, which doesn't see the properties
-        // set per target framework. Evaluate each target framework like the graph-based engines do.
-        foreach (var targetFrameworkInstance in GetTargetFrameworkInstances(projectInstance, projectOptions))
-        {
-            if (ProjectCondition.Evaluate(targetFrameworkInstance, whereCondition))
-                return true;
-        }
-
-        return false;
     }
 
     /// <summary>
