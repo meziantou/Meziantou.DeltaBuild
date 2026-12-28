@@ -117,6 +117,7 @@ internal static class ProjectGraphAnalyzer
                 ChangedCentralPackages = packages.ChangedCentralPackages,
                 UsesTransitivePinning = packages.UsesTransitivePinning,
                 ProjectAssetsFile = packages.ProjectAssetsFile,
+                PackagesLockFile = packages.PackagesLockFile,
             };
         }
 

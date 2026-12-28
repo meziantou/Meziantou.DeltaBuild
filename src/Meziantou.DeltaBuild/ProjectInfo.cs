@@ -44,6 +44,11 @@ internal sealed class ProjectInfo
     /// </summary>
     public required string? ProjectAssetsFile { get; init; }
 
+    /// <summary>
+    /// The path of the NuGet lock file (<c>packages.lock.json</c>) of the project, or <see langword="null"/> when it doesn't exist.
+    /// </summary>
+    public required string? PackagesLockFile { get; init; }
+
     public bool MatchesWhereCondition(string? condition) => condition is null || MatchedWhereConditions.Contains(condition);
 
     public static bool IsTruePropertyValue(string? value)

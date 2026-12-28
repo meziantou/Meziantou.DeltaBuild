@@ -240,6 +240,7 @@ internal static class WorkspaceProjectAnalyzer
                 ChangedCentralPackages = packages.ChangedCentralPackages,
                 UsesTransitivePinning = packages.UsesTransitivePinning,
                 ProjectAssetsFile = packages.ProjectAssetsFile,
+                PackagesLockFile = packages.PackagesLockFile,
             };
         }
 
