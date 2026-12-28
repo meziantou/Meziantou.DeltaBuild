@@ -37,6 +37,11 @@ internal sealed class PackageReferenceCollector(ProjectEvaluationRequest request
 
     public string? ProjectAssetsFile { get; private set; }
 
+    /// <summary>
+    /// Gets the path of the NuGet lock file of the project, or <see langword="null"/> when it doesn't exist.
+    /// </summary>
+    public string? PackagesLockFile { get; private set; }
+
     public void Add(ProjectInstance projectInstance)
     {
         foreach (var itemType in PackageItemTypes)
@@ -76,6 +81,8 @@ internal sealed class PackageReferenceCollector(ProjectEvaluationRequest request
             UsesTransitivePinning = ProjectInfo.IsTruePropertyValue(projectInstance.GetPropertyValue("CentralPackageTransitivePinningEnabled"));
         }
 
+        PackagesLockFile ??= FindPackagesLockFile(projectInstance);
+
         if (ProjectAssetsFile is null)
         {
             var projectAssetsFile = projectInstance.GetPropertyValue("ProjectAssetsFile");
@@ -93,5 +100,27 @@ internal sealed class PackageReferenceCollector(ProjectEvaluationRequest request
                 ProjectAssetsFile = Path.GetFullPath(projectAssetsFile, projectInstance.Directory);
             }
         }
+    }
+
+    /// <summary>
+    /// Finds the lock file using the same rules as NuGet: the <c>NuGetLockFilePath</c> property,
+    /// then <c>packages.&lt;project file name&gt;.lock.json</c>, then <c>packages.lock.json</c>.
+    /// </summary>
+    private static string? FindPackagesLockFile(ProjectInstance projectInstance)
+    {
+        var lockFilePath = projectInstance.GetPropertyValue("NuGetLockFilePath");
+        if (!string.IsNullOrEmpty(lockFilePath))
+        {
+            lockFilePath = Path.GetFullPath(lockFilePath, projectInstance.Directory);
+            return File.Exists(lockFilePath) ? lockFilePath : null;
+        }
+
+        var projectName = Path.GetFileNameWithoutExtension(projectInstance.FullPath).Replace(' ', '_');
+        lockFilePath = Path.Combine(projectInstance.Directory, $"packages.{projectName}.lock.json");
+        if (File.Exists(lockFilePath))
+            return lockFilePath;
+
+        lockFilePath = Path.Combine(projectInstance.Directory, "packages.lock.json");
+        return File.Exists(lockFilePath) ? lockFilePath : null;
     }
 }

@@ -5936,6 +5936,126 @@ public sealed class DeltaBuildTests(ITestOutputHelper output) : IAsyncDisposable
             """);
     }
 
+    [Theory]
+    [InlineData("MSBuild")]
+    [InlineData("RoslynWorkspace")]
+    [InlineData("StaticGraph")]
+    public async Task CentralPackageManagement_TransitivePinningWithLockFile_ProjectsUsingThePackageTransitivelyIncluded(string engine)
+    {
+        var pinning = """
+
+                <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+            """;
+        var repo = await CreateCentralPackageManagementRepositoryAsync(pinning);
+
+        // App2 gets PkgA transitively from PkgB, App3 has a project named like the package, and Multi doesn't use PkgA.
+        // packages.<project name>.lock.json has priority over packages.lock.json.
+        repo.CreateCommit(
+            ("src/App2/packages.lock.json", """
+                {
+                  "version": 2,
+                  "dependencies": {
+                    "net10.0": {
+                      "PkgB": { "type": "Direct", "requested": "[1.0.0, )", "resolved": "1.0.0", "dependencies": { "PkgA": "1.0.0" } },
+                      "PkgA": { "type": "CentralTransitive", "requested": "[1.0.0, )", "resolved": "1.0.0" }
+                    }
+                  }
+                }
+                """),
+            ("src/App3/packages.lock.json", """
+                {
+                  "version": 2,
+                  "dependencies": {
+                    "net10.0": {
+                      "pkga": { "type": "Project" }
+                    }
+                  }
+                }
+                """),
+            ("src/Multi/packages.lock.json", "invalid"),
+            ("src/Multi/packages.Multi.lock.json", """
+                {
+                  "version": 2,
+                  "dependencies": {
+                    "net10.0": {},
+                    "net9.0": {
+                      "PkgC": { "type": "Direct", "requested": "[1.0.0, )", "resolved": "1.0.0" }
+                    }
+                  }
+                }
+                """));
+        repo.CreateCommit(("Directory.Packages.props", CreateDirectoryPackagesProps(packageAVersion: "2.0.0", properties: pinning)));
+
+        var content = await RunCentralPackageManagementTool(repo,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--engine", engine);
+
+        InlineSnapshot.Validate(content, """
+            src/App1/App1.csproj
+            src/App2/App2.csproj
+            src/Lib1/Lib1.csproj
+            """);
+    }
+
+    [Fact]
+    public async Task CentralPackageManagement_TransitivePinningWithInvalidLockFile_AllProjectsIncluded()
+    {
+        var pinning = """
+
+                <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+            """;
+        var repo = await CreateCentralPackageManagementRepositoryAsync(pinning);
+        repo.CreateCommit(
+            ("src/App2/packages.lock.json", "invalid"),
+            ("src/App3/packages.lock.json", """{ "version": 2 }"""),
+            ("src/Multi/packages.lock.json", "[]"));
+        repo.CreateCommit(("Directory.Packages.props", CreateDirectoryPackagesProps(packageAVersion: "2.0.0", properties: pinning)));
+
+        var content = await RunCentralPackageManagementTool(repo,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1]);
+
+        InlineSnapshot.Validate(content, """
+            src/App1/App1.csproj
+            src/App2/App2.csproj
+            src/App3/App3.csproj
+            src/Lib1/Lib1.csproj
+            src/Multi/Multi.csproj
+            """);
+    }
+
+    [Fact]
+    public async Task CentralPackageManagement_TransitivePinningWithCustomLockFilePath_ProjectIncludedWhenLockFileChanged()
+    {
+        var pinning = """
+
+                <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+                <NuGetLockFilePath>$(MSBuildThisFileDirectory)locks/$(MSBuildProjectName).json</NuGetLockFilePath>
+            """;
+        var emptyLockFile = """{ "version": 2, "dependencies": { "net10.0": {} } }""";
+        var repo = await CreateCentralPackageManagementRepositoryAsync(pinning);
+        repo.CreateCommit(
+            ("locks/App2.json", emptyLockFile),
+            ("locks/App3.json", """{ "version": 2, "dependencies": { "net10.0": { "PkgA": { "type": "Transitive", "resolved": "1.0.0" } } } }"""),
+            ("locks/Multi.json", emptyLockFile));
+
+        // App3 doesn't use PkgA anymore
+        repo.CreateCommit(
+            ("Directory.Packages.props", CreateDirectoryPackagesProps(packageAVersion: "2.0.0", properties: pinning)),
+            ("locks/App3.json", emptyLockFile));
+
+        var content = await RunCentralPackageManagementTool(repo,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1]);
+
+        InlineSnapshot.Validate(content, """
+            src/App1/App1.csproj
+            src/App3/App3.csproj
+            src/Lib1/Lib1.csproj
+            """);
+    }
+
     [Fact]
     public async Task CentralPackageManagement_WorkingTree_PackageVersionChanged_OnlyProjectsUsingThePackageIncluded()
     {
