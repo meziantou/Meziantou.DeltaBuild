@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using Meziantou.Framework;
 using Meziantou.Framework.InlineSnapshotTesting;
 using Xunit;
 
@@ -6054,6 +6056,248 @@ public sealed class DeltaBuildTests(ITestOutputHelper output) : IAsyncDisposable
             src/App3/App3.csproj
             src/Lib1/Lib1.csproj
             """);
+    }
+
+    private const string TransitivePinningProperty = """
+
+                <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+        """;
+
+    /// <summary>
+    /// Creates the repository of <see cref="CreateCentralPackageManagementRepositoryAsync"/> with a local NuGet feed, where PkgB depends on PkgA.
+    /// The last commit updates PkgA, so App2 is affected through a transitive package.
+    /// </summary>
+    private async Task<RepositoryBuilder> CreateRestorableRepositoryAsync(string properties = TransitivePinningProperty)
+    {
+        var repo = await CreateCentralPackageManagementRepositoryAsync(properties);
+        repo.CreateCommit(
+            (".gitignore", "obj/"),
+            ("nuget.config", """
+                <configuration>
+                  <config>
+                    <add key="globalPackagesFolder" value=".packages" />
+                  </config>
+                  <packageSources>
+                    <clear />
+                    <add key="local" value="feed" />
+                    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+                  </packageSources>
+                  <packageSourceMapping>
+                    <packageSource key="local">
+                      <package pattern="Pkg*" />
+                    </packageSource>
+                    <packageSource key="nuget.org">
+                      <package pattern="*" />
+                    </packageSource>
+                  </packageSourceMapping>
+                </configuration>
+                """));
+        repo.CreateCommit(("Directory.Packages.props", CreateDirectoryPackagesProps(packageAVersion: "2.0.0", properties: properties)));
+
+        var feed = repo.RepositoryPath / "feed";
+        Directory.CreateDirectory(feed);
+        CreatePackage(feed, "PkgA", "1.0.0");
+        CreatePackage(feed, "PkgA", "2.0.0");
+        CreatePackage(feed, "PkgB", "1.0.0", """<dependency id="PkgA" version="1.0.0" />""");
+        CreatePackage(feed, "PkgC", "1.0.0");
+        return repo;
+    }
+
+    private static void CreatePackage(FullPath feed, string id, string version, string dependencies = "")
+    {
+        using var archive = ZipFile.Open(feed / $"{id}.{version}.nupkg", ZipArchiveMode.Create);
+        using (var writer = new StreamWriter(archive.CreateEntry($"{id}.nuspec").Open()))
+        {
+            writer.Write($"""
+                <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+                  <metadata>
+                    <id>{id}</id>
+                    <version>{version}</version>
+                    <authors>Test</authors>
+                    <description>Test</description>
+                    <dependencies>
+                      <group targetFramework="netstandard2.0">{dependencies}</group>
+                    </dependencies>
+                  </metadata>
+                </package>
+                """);
+        }
+
+        archive.CreateEntry("lib/netstandard2.0/_._");
+    }
+
+    private async Task<(string Content, string Log)> RunRestoreIfNeededTool(RepositoryBuilder repo, params string[] additionalArguments)
+    {
+        var outputPath = repo.RepositoryPath / "output.txt";
+        var stdout = await RunTool(
+        [
+            "generate",
+            "--input", repo.RepositoryPath / "dirs.proj",
+            "--output", outputPath,
+            "--repository", repo.RepositoryPath,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--restore-if-needed",
+            .. additionalArguments,
+        ]);
+
+        var content = await File.ReadAllTextAsync(outputPath, TestContext.Current.CancellationToken);
+        return (content.Trim(), stdout);
+    }
+
+    private static string[] GetRestoredProjects(RepositoryBuilder repo)
+    {
+        return Directory.GetFiles(repo.RepositoryPath / "src", "project.assets.json", SearchOption.AllDirectories)
+            .Select(path => Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(path)))!)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    [Theory]
+    [InlineData("MSBuild")]
+    [InlineData("RoslynWorkspace")]
+    [InlineData("StaticGraph")]
+    public async Task RestoreIfNeeded_MissingAssetsFiles_OnlyProjectsUsingThePackageIncluded(string engine)
+    {
+        var repo = await CreateRestorableRepositoryAsync();
+
+        var (content, log) = await RunRestoreIfNeededTool(repo, "--engine", engine);
+
+        InlineSnapshot.Validate(content, """
+            src/App1/App1.csproj
+            src/App2/App2.csproj
+            src/Lib1/Lib1.csproj
+            """);
+        Assert.Contains("because transitive package 'PkgA' changed in 'Directory.Packages.props'", log, StringComparison.Ordinal);
+
+        // Lib1 references PkgA directly and App1 depends on Lib1, so their transitive packages are not needed
+        Assert.Equal(["App2", "App3", "Multi"], GetRestoredProjects(repo));
+        Assert.Equal(1, CountOccurrences(log, "to find their transitive packages"));
+    }
+
+    [Fact]
+    public async Task RestoreIfNeeded_OnlyProjectsRequiringItAreRestored()
+    {
+        var repo = await CreateRestorableRepositoryAsync();
+
+        // The lock file is enough to know the packages of App2, and Multi is not part of the output
+        repo.WriteFiles(("src/App2/packages.lock.json", """
+            {
+              "version": 2,
+              "dependencies": {
+                "net10.0": {
+                  "PkgA": { "type": "CentralTransitive", "resolved": "1.0.0" },
+                  "PkgB": { "type": "Direct", "resolved": "1.0.0" }
+                }
+              }
+            }
+            """));
+
+        var (content, _) = await RunRestoreIfNeededTool(repo, "--engine", "StaticGraph", "--include", "src/App2/*", "--include", "src/App3/*");
+
+        InlineSnapshot.Validate(content, """
+            src/App2/App2.csproj
+            """);
+        Assert.Equal(["App3"], GetRestoredProjects(repo));
+    }
+
+    [Fact]
+    public async Task RestoreIfNeeded_UpToDateAssetsFilesWithOldTimestamp_AreUsedAfterRestore()
+    {
+        var repo = await CreateRestorableRepositoryAsync();
+        await RunRestoreIfNeededTool(repo);
+
+        // The second restore has nothing to do, so NuGet may not update the assets file
+        File.SetLastWriteTimeUtc(repo.RepositoryPath / "src/App3/obj/project.assets.json", new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var (content, log) = await RunRestoreIfNeededTool(repo);
+
+        InlineSnapshot.Validate(content, """
+            src/App1/App1.csproj
+            src/App2/App2.csproj
+            src/Lib1/Lib1.csproj
+            """);
+        Assert.Contains("Restoring 1 project(s)", log, StringComparison.Ordinal);
+
+        // Nothing is restored when the assets files are up to date
+        File.SetLastWriteTimeUtc(repo.RepositoryPath / "src/App3/obj/project.assets.json", DateTime.UtcNow);
+        (_, log) = await RunRestoreIfNeededTool(repo);
+        Assert.DoesNotContain("Restoring", log, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RestoreIfNeeded_TransitivePinningDisabled_NothingRestored()
+    {
+        var repo = await CreateRestorableRepositoryAsync(properties: "");
+
+        var (content, log) = await RunRestoreIfNeededTool(repo);
+
+        InlineSnapshot.Validate(content, """
+            src/App1/App1.csproj
+            src/Lib1/Lib1.csproj
+            """);
+        Assert.DoesNotContain("Restoring", log, StringComparison.Ordinal);
+        Assert.Empty(GetRestoredProjects(repo));
+    }
+
+    [Fact]
+    public async Task RestoreIfNeeded_PackageVersionsNotChanged_NothingRestored()
+    {
+        var repo = await CreateRestorableRepositoryAsync();
+        repo.CreateCommit(("src/App3/Class1.cs", "class Class1 { }"));
+
+        var (content, log) = await RunRestoreIfNeededTool(repo);
+
+        InlineSnapshot.Validate(content, """
+            src/App3/App3.csproj
+            """);
+        Assert.DoesNotContain("Restoring", log, StringComparison.Ordinal);
+        Assert.Empty(GetRestoredProjects(repo));
+    }
+
+    [Fact]
+    public async Task RestoreIfNeeded_RestoreFails_ProjectsIncluded()
+    {
+        var repo = await CreateRestorableRepositoryAsync();
+        File.Delete(repo.RepositoryPath / "feed/PkgB.1.0.0.nupkg");
+
+        var (content, log) = await RunRestoreIfNeededTool(repo);
+
+        InlineSnapshot.Validate(content, """
+            src/App1/App1.csproj
+            src/App2/App2.csproj
+            src/App3/App3.csproj
+            src/Lib1/Lib1.csproj
+            src/Multi/Multi.csproj
+            """);
+        Assert.Contains("Warning: NuGet restore failed", log, StringComparison.Ordinal);
+        Assert.Contains("PkgB", log, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RestoreIfNeeded_MultipleOutputs_ProjectsRestoredOnce()
+    {
+        var repo = await CreateRestorableRepositoryAsync();
+        var configPath = repo.RepositoryPath / "outputs.json";
+        await File.WriteAllTextAsync(configPath, """{ "outputs": [ { "output": "a.txt" }, { "output": "b.txt" } ] }""", TestContext.Current.CancellationToken);
+
+        var log = await RunTool(
+            "generate",
+            "--input", repo.RepositoryPath / "dirs.proj",
+            "--outputs", configPath,
+            "--repository", repo.RepositoryPath,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--restore-if-needed");
+
+        Assert.Equal(1, CountOccurrences(log, "to find their transitive packages"));
+        var firstOutput = await File.ReadAllTextAsync(repo.RepositoryPath / "a.txt", TestContext.Current.CancellationToken);
+        var secondOutput = await File.ReadAllTextAsync(repo.RepositoryPath / "b.txt", TestContext.Current.CancellationToken);
+        InlineSnapshot.Validate(firstOutput.Trim(), """
+            src/App1/App1.csproj
+            src/App2/App2.csproj
+            src/Lib1/Lib1.csproj
+            """);
+        Assert.Equal(firstOutput, secondOutput);
     }
 
     [Fact]
