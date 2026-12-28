@@ -5952,6 +5952,181 @@ public sealed class DeltaBuildTests(ITestOutputHelper output) : IAsyncDisposable
             """);
     }
 
+    /// <summary>
+    /// Creates a repository where the version of PkgA depends on the PkgAVersion property of the projects:
+    /// Default doesn't set it, Old sets it to 1, and App references Old.
+    /// </summary>
+    private async Task<RepositoryBuilder> CreateConditionalPackageVersionsRepositoryAsync(string packageVersions)
+    {
+        var repo = await CreateRepositoryAsync();
+        repo.CreateCommit(
+            ("global.json", """
+                {
+                  "msbuild-sdks": {
+                    "Microsoft.Build.Traversal": "4.1.82"
+                  }
+                }
+                """),
+            ("Directory.Packages.props", CreateConditionalDirectoryPackagesProps(packageVersions)),
+            ("src/Default/Default.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFrameworks>net10.0;net9.0</TargetFrameworks>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="PkgA" />
+                  </ItemGroup>
+                </Project>
+                """),
+            ("src/Old/Old.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                    <PkgAVersion>1</PkgAVersion>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="PkgA" />
+                  </ItemGroup>
+                </Project>
+                """),
+            ("src/App/App.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <ProjectReference Include="../Old/Old.csproj" />
+                  </ItemGroup>
+                </Project>
+                """),
+            ("dirs.proj", """
+                <Project Sdk="Microsoft.Build.Traversal">
+                  <ItemGroup>
+                    <ProjectReference Include="src/Default/Default.csproj" />
+                    <ProjectReference Include="src/Old/Old.csproj" />
+                    <ProjectReference Include="src/App/App.csproj" />
+                  </ItemGroup>
+                </Project>
+                """)
+        );
+
+        return repo;
+    }
+
+    private static string CreateConditionalDirectoryPackagesProps(string packageVersions)
+    {
+        return $"""
+            <Project>
+              <PropertyGroup>
+                <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+              </PropertyGroup>
+            {packageVersions}
+            </Project>
+            """;
+    }
+
+    private const string ConditionalPackageVersions = """
+          <ItemGroup Condition="'$(PkgAVersion)' == ''">
+            <PackageVersion Include="PkgA" Version="3.0.0" />
+          </ItemGroup>
+          <ItemGroup Condition="'$(PkgAVersion)' == '1'">
+            <PackageVersion Include="PkgA" Version="1.0.0" />
+          </ItemGroup>
+        """;
+
+    [Theory]
+    [InlineData("MSBuild", "3.0.0", "src/Default/Default.csproj")]
+    [InlineData("RoslynWorkspace", "3.0.0", "src/Default/Default.csproj")]
+    [InlineData("StaticGraph", "3.0.0", "src/Default/Default.csproj")]
+    [InlineData("MSBuild", "1.0.0", "src/App/App.csproj;src/Old/Old.csproj")]
+    [InlineData("RoslynWorkspace", "1.0.0", "src/App/App.csproj;src/Old/Old.csproj")]
+    [InlineData("StaticGraph", "1.0.0", "src/App/App.csproj;src/Old/Old.csproj")]
+    public async Task CentralPackageManagement_ConditionalPackageVersionChanged_OnlyProjectsUsingThisVersionIncluded(string engine, string changedVersion, string expectedProjects)
+    {
+        var repo = await CreateConditionalPackageVersionsRepositoryAsync(ConditionalPackageVersions);
+        repo.CreateCommit(("Directory.Packages.props", CreateConditionalDirectoryPackagesProps(ConditionalPackageVersions.Replace(changedVersion, "9.0.0", StringComparison.Ordinal))));
+
+        var content = await RunCentralPackageManagementTool(repo,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1],
+            "--engine", engine);
+
+        Assert.Equal(expectedProjects.Split(';'), content.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    // The version doesn't change for the projects matching the new condition with the same version
+    [InlineData("""
+          <ItemGroup>
+            <PackageVersion Include="PkgA" Version="1.0.0" />
+          </ItemGroup>
+        """, """
+          <ItemGroup>
+            <PackageVersion Include="PkgA" Version="1.0.0" Condition="'$(PkgAVersion)' == '1'" />
+            <PackageVersion Include="PkgA" Version="3.0.0" Condition="'$(PkgAVersion)' != '1'" />
+          </ItemGroup>
+        """, "src/Default/Default.csproj")]
+    // The conditions change, but not the version used by each project
+    [InlineData(ConditionalPackageVersions, """
+          <ItemGroup>
+            <PackageVersion Include="PkgA" Version="1.0.0" Condition="'$(PkgAVersion)' == '1'" />
+            <PackageVersion Include="PkgA" Version="3.0.0" Condition="'$(PkgAVersion)' != '1'" />
+          </ItemGroup>
+        """, "")]
+    // The metadata of the item changes
+    [InlineData(ConditionalPackageVersions, """
+          <ItemGroup Condition="'$(PkgAVersion)' == ''">
+            <PackageVersion Include="PkgA" Version="3.0.0" />
+          </ItemGroup>
+          <ItemGroup Condition="'$(PkgAVersion)' == '1'">
+            <PackageVersion Include="PkgA" Version="1.0.0" PrivateAssets="all" />
+          </ItemGroup>
+        """, "src/App/App.csproj;src/Old/Old.csproj")]
+    // The conditions that depend on the file or that depend on other conditions are not evaluated
+    [InlineData("""
+          <ItemGroup Condition="!Exists('missing.txt') And '$(PkgAVersion)' == ''">
+            <PackageVersion Include="PkgA" Version="1.0.0" />
+          </ItemGroup>
+        """, """
+          <ItemGroup Condition="!Exists('missing.txt') And '$(PkgAVersion)' == ''">
+            <PackageVersion Include="PkgA" Version="3.0.0" />
+          </ItemGroup>
+        """, "src/App/App.csproj;src/Default/Default.csproj;src/Old/Old.csproj")]
+    [InlineData("""
+          <Choose>
+            <When Condition="'$(PkgAVersion)' == '1'">
+              <PropertyGroup />
+            </When>
+            <Otherwise>
+              <ItemGroup>
+                <PackageVersion Include="PkgA" Version="1.0.0" />
+              </ItemGroup>
+            </Otherwise>
+          </Choose>
+        """, """
+          <Choose>
+            <When Condition="'$(PkgAVersion)' == '1'">
+              <PropertyGroup />
+            </When>
+            <Otherwise>
+              <ItemGroup>
+                <PackageVersion Include="PkgA" Version="3.0.0" />
+              </ItemGroup>
+            </Otherwise>
+          </Choose>
+        """, "src/App/App.csproj;src/Default/Default.csproj;src/Old/Old.csproj")]
+    [Theory]
+    public async Task CentralPackageManagement_ConditionalPackageVersionsRewritten_OnlyProjectsWithDifferentItemsIncluded(string basePackageVersions, string headPackageVersions, string expectedProjects)
+    {
+        var repo = await CreateConditionalPackageVersionsRepositoryAsync(basePackageVersions);
+        repo.CreateCommit(("Directory.Packages.props", CreateConditionalDirectoryPackagesProps(headPackageVersions)));
+
+        var content = await RunCentralPackageManagementTool(repo,
+            "--base-commit", repo.Commits[^2],
+            "--head-commit", repo.Commits[^1]);
+
+        Assert.Equal(expectedProjects.Split(';', StringSplitOptions.RemoveEmptyEntries), content.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+    }
+
     private static (string Path, string Content)[] CreateMultiOutputRepositoryFiles()
     {
         return

@@ -166,7 +166,8 @@ internal static class DeltaBuildEngine
             .ToList();
         var request = new ProjectEvaluationRequest(
             pendingOutputs.Select(o => o.Options.WhereCondition).OfType<string>().Distinct(StringComparer.Ordinal).ToArray(),
-            pendingOutputs.SelectMany(o => o.Options.OutputTargetFrameworks ? [.. o.Options.OutputProperties, "TargetFrameworks", "TargetFramework"] : o.Options.OutputProperties).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+            pendingOutputs.SelectMany(o => o.Options.OutputTargetFrameworks ? [.. o.Options.OutputProperties, "TargetFrameworks", "TargetFramework"] : o.Options.OutputProperties).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            changedPackagesByCentralPackageFile);
 
         log.WriteLine($"Analyzing projects using engine: {options.Engine}");
         var projectInfos = options.Engine switch
@@ -192,7 +193,7 @@ internal static class DeltaBuildEngine
                 changedFiles, hierarchicalTriggerPatterns, state.ProjectPaths, repositoryPath);
 
             await WriteAffectedProjectsAsync(
-                state, input, projectInfos, hierarchicallyAffectedProjects, changedFilePathByNormalizedPath, changedPackagesByCentralPackageFile, repositoryPath, log, cancellationToken);
+                state, input, projectInfos, hierarchicallyAffectedProjects, changedFilePathByNormalizedPath, repositoryPath, log, cancellationToken);
         }
 
         return 0;
@@ -299,7 +300,6 @@ internal static class DeltaBuildEngine
         Dictionary<string, ProjectInfo> projectInfos,
         Dictionary<string, string> hierarchicallyAffectedProjects,
         Dictionary<string, string> changedFilePathByNormalizedPath,
-        Dictionary<string, HashSet<string>?> changedPackagesByCentralPackageFile,
         FullPath repositoryPath,
         TextWriter log,
         CancellationToken cancellationToken)
@@ -391,14 +391,12 @@ internal static class DeltaBuildEngine
                 ? $"global file '{changedFilePath}' changed"
                 : $"file '{changedFilePath}' changed";
 
-            changedPackagesByCentralPackageFile.TryGetValue(ownedFile, out var changedPackages);
-
             foreach (var projectPath in owningProjects)
             {
                 var reason = defaultReason;
-                if (changedPackages is not null)
+                if (projectInfos[projectPath].ChangedCentralPackages.TryGetValue(ownedFile, out var changedPackages))
                 {
-                    // Only the projects using one of the changed packages are affected by the Directory.Packages.props change
+                    // Only the projects using one of the packages that changed for them are affected by the Directory.Packages.props change
                     var packageReason = GetCentralPackageChangeReason(projectInfos[projectPath], changedPackages, ownedFile, changedFilePath, transitivePackagesCache);
                     if (packageReason is null)
                         continue;
@@ -512,11 +510,11 @@ internal static class DeltaBuildEngine
     }
 
     /// <summary>
-    /// For each changed <c>Directory.Packages.props</c> file, computes the IDs of the packages whose <c>PackageVersion</c> items changed.
+    /// For each changed <c>Directory.Packages.props</c> file, computes the packages whose <c>PackageVersion</c> items changed.
     /// The value is <see langword="null"/> when the change cannot be limited to a set of packages, in which case every project
     /// importing the file is affected.
     /// </summary>
-    private static async Task<Dictionary<string, HashSet<string>?>> GetChangedPackagesByCentralPackageFileAsync(
+    private static async Task<Dictionary<string, Dictionary<string, CentralPackageVersionChange>?>> GetChangedPackagesByCentralPackageFileAsync(
         Dictionary<string, string> changedFilePathByNormalizedPath,
         FullPath repositoryPath,
         string baseCommit,
@@ -524,7 +522,7 @@ internal static class DeltaBuildEngine
         TextWriter log,
         CancellationToken cancellationToken)
     {
-        var result = new Dictionary<string, HashSet<string>?>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, Dictionary<string, CentralPackageVersionChange>?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (normalizedPath, relativePath) in changedFilePathByNormalizedPath)
         {
             if (!CentralPackageVersionsDiff.IsCentralPackageVersionsFile(relativePath))
@@ -552,7 +550,7 @@ internal static class DeltaBuildEngine
             }
             else
             {
-                log.WriteLine($"Package versions changed in '{relativePath}': {string.Join(", ", changedPackages.Order(StringComparer.OrdinalIgnoreCase))}");
+                log.WriteLine($"Package versions changed in '{relativePath}': {string.Join(", ", changedPackages.Keys.Order(StringComparer.OrdinalIgnoreCase))}");
             }
 
             result[normalizedPath] = changedPackages;
@@ -582,7 +580,7 @@ internal static class DeltaBuildEngine
         if (directPackage is not null)
             return $"package '{directPackage}' changed in '{centralPackageFileDisplayPath}'";
 
-        if (!projectInfo.UsesTransitivePinning)
+        if (!projectInfo.UsesTransitivePinning || changedPackages.Count == 0)
             return null;
 
         // With transitive pinning, the PackageVersion items also apply to the transitive dependencies.
