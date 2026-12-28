@@ -29,6 +29,12 @@ internal sealed class ProjectInfo
     public required HashSet<string>? PackageReferences { get; init; }
 
     /// <summary>
+    /// The IDs of the packages whose <c>PackageVersion</c> items changed for this project, by <c>Directory.Packages.props</c> file.
+    /// A file whose change cannot be limited to a set of packages is not included.
+    /// </summary>
+    public required IReadOnlyDictionary<string, HashSet<string>> ChangedCentralPackages { get; init; }
+
+    /// <summary>
     /// Whether <c>CentralPackageTransitivePinningEnabled</c> is enabled for the project.
     /// </summary>
     public required bool UsesTransitivePinning { get; init; }

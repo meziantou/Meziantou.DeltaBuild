@@ -3,13 +3,19 @@ using Microsoft.Build.Execution;
 namespace Meziantou.DeltaBuild;
 
 /// <summary>
-/// The values to compute for each evaluated project: the <c>--where</c> conditions of all the outputs and the requested properties.
+/// The values to compute for each evaluated project: the <c>--where</c> conditions of all the outputs, the requested properties,
+/// and the changes of the <c>Directory.Packages.props</c> files that apply to the project.
 /// Must be used AFTER MSBuildLocator.RegisterDefaults().
 /// </summary>
-internal sealed class ProjectEvaluationRequest(IReadOnlyList<string> whereConditions, IReadOnlyList<string> propertyNames)
+internal sealed class ProjectEvaluationRequest(IReadOnlyList<string> whereConditions, IReadOnlyList<string> propertyNames, IReadOnlyDictionary<string, Dictionary<string, CentralPackageVersionChange>?> centralPackageChanges)
 {
     public IReadOnlyList<string> WhereConditions { get; } = whereConditions;
     public IReadOnlyList<string> PropertyNames { get; } = propertyNames;
+
+    /// <summary>
+    /// The changed packages by <c>Directory.Packages.props</c> file. The value is <see langword="null"/> when the change cannot be limited to a set of packages.
+    /// </summary>
+    public IReadOnlyDictionary<string, Dictionary<string, CentralPackageVersionChange>?> CentralPackageChanges { get; } = centralPackageChanges;
 
     /// <summary>
     /// Adds the conditions that are true for this evaluation of the project. A project matches a condition when any of its evaluations does.

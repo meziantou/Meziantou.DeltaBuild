@@ -7,11 +7,12 @@ namespace Meziantou.DeltaBuild;
 /// This is used to find the projects affected by a change of a <c>PackageVersion</c> item in <c>Directory.Packages.props</c>.
 /// Must be used AFTER MSBuildLocator.RegisterDefaults().
 /// </summary>
-internal sealed class PackageReferenceCollector
+internal sealed class PackageReferenceCollector(ProjectEvaluationRequest request)
 {
     private static readonly string[] PackageItemTypes = ["PackageReference", "PackageDownload"];
 
     private readonly HashSet<string> _packageReferences = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<string>> _changedCentralPackages = new(StringComparer.OrdinalIgnoreCase);
     private bool _isIncomplete;
 
     public bool UsesTransitivePinning { get; private set; }
@@ -23,6 +24,11 @@ internal sealed class PackageReferenceCollector
     {
         return _isIncomplete ? null : _packageReferences;
     }
+
+    /// <summary>
+    /// Gets the IDs of the packages whose <c>PackageVersion</c> items changed for at least one evaluation of the project, by <c>Directory.Packages.props</c> file.
+    /// </summary>
+    public IReadOnlyDictionary<string, HashSet<string>> ChangedCentralPackages => _changedCentralPackages;
 
     public void MarkIncomplete()
     {
@@ -41,6 +47,26 @@ internal sealed class PackageReferenceCollector
                 if (packageId.Length > 0)
                 {
                     _packageReferences.Add(packageId);
+                }
+            }
+        }
+
+        foreach (var (filePath, changes) in request.CentralPackageChanges)
+        {
+            if (changes is null)
+                continue;
+
+            if (!_changedCentralPackages.TryGetValue(filePath, out var changedPackages))
+            {
+                changedPackages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                _changedCentralPackages.Add(filePath, changedPackages);
+            }
+
+            foreach (var (packageId, change) in changes)
+            {
+                if (!changedPackages.Contains(packageId) && change.AppliesTo(projectInstance))
+                {
+                    changedPackages.Add(packageId);
                 }
             }
         }

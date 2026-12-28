@@ -54,7 +54,7 @@ internal static class StaticGraphProjectAnalyzer
             var isTestProject = false;
             var matchedWhereConditions = new HashSet<string>(StringComparer.Ordinal);
             var properties = request.GetProperties(request.PropertyNames.Count > 0 ? ProjectEvaluationRequest.GetOuterNode(nodes).ProjectInstance : null);
-            var packages = new PackageReferenceCollector();
+            var packages = new PackageReferenceCollector(request);
 
             foreach (var node in nodes)
             {
@@ -119,6 +119,7 @@ internal static class StaticGraphProjectAnalyzer
                 MatchedWhereConditions = matchedWhereConditions,
                 Properties = properties,
                 PackageReferences = packages.GetPackageReferences(),
+                ChangedCentralPackages = packages.ChangedCentralPackages,
                 UsesTransitivePinning = packages.UsesTransitivePinning,
                 ProjectAssetsFile = packages.ProjectAssetsFile,
             };

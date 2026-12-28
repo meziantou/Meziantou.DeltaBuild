@@ -12,6 +12,7 @@ internal static class CentralPackageVersionsDiff
     public const string FileName = "Directory.Packages.props";
 
     private const string PackageVersionItemName = "PackageVersion";
+    private const string ConditionAttributeName = "Condition";
 
     public static bool IsCentralPackageVersionsFile(string path)
     {
@@ -19,11 +20,11 @@ internal static class CentralPackageVersionsDiff
     }
 
     /// <summary>
-    /// Returns the IDs of the packages whose <c>PackageVersion</c> items were added, removed, or modified.
+    /// Returns the packages whose <c>PackageVersion</c> items were added, removed, or modified, by package ID.
     /// Returns <see langword="null"/> when the change cannot be limited to a set of packages, for instance when
     /// the file was added or deleted, cannot be parsed, or when anything other than <c>PackageVersion</c> items changed.
     /// </summary>
-    public static HashSet<string>? GetChangedPackages(string? baseContent, string? headContent)
+    public static Dictionary<string, CentralPackageVersionChange>? GetChangedPackages(string? baseContent, string? headContent)
     {
         if (baseContent is null || headContent is null)
             return null;
@@ -42,24 +43,36 @@ internal static class CentralPackageVersionsDiff
         if (!XNode.DeepEquals(baseDocument, headDocument))
             return null;
 
-        var changedPackages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (packageId, baseDefinitions) in basePackages)
+        var changedPackages = new Dictionary<string, CentralPackageVersionChange>(StringComparer.OrdinalIgnoreCase);
+        foreach (var packageId in basePackages.Keys.Union(headPackages.Keys, StringComparer.OrdinalIgnoreCase))
         {
-            if (!headPackages.TryGetValue(packageId, out var headDefinitions) || !baseDefinitions.SequenceEqual(headDefinitions, StringComparer.Ordinal))
-            {
-                changedPackages.Add(packageId);
-            }
-        }
+            var baseDefinitions = basePackages.GetValueOrDefault(packageId, []);
+            var headDefinitions = headPackages.GetValueOrDefault(packageId, []);
+            if (baseDefinitions.Select(definition => definition.Key).Order(StringComparer.Ordinal).SequenceEqual(headDefinitions.Select(definition => definition.Key).Order(StringComparer.Ordinal), StringComparer.Ordinal))
+                continue;
 
-        foreach (var packageId in headPackages.Keys)
-        {
-            if (!basePackages.ContainsKey(packageId))
-            {
-                changedPackages.Add(packageId);
-            }
+            changedPackages.Add(packageId, new CentralPackageVersionChange(Except(baseDefinitions, headDefinitions), Except(headDefinitions, baseDefinitions)));
         }
 
         return changedPackages;
+    }
+
+    /// <summary>
+    /// Returns the definitions that are not in <paramref name="others"/>, taking duplicates into account.
+    /// </summary>
+    private static List<PackageVersionDefinition> Except(List<PackageVersionDefinition> definitions, List<PackageVersionDefinition> others)
+    {
+        var result = new List<PackageVersionDefinition>(definitions);
+        foreach (var other in others)
+        {
+            var index = result.FindIndex(definition => string.Equals(definition.Key, other.Key, StringComparison.Ordinal));
+            if (index >= 0)
+            {
+                result.RemoveAt(index);
+            }
+        }
+
+        return result;
     }
 
     private static XDocument? TryParse(string content)
@@ -82,9 +95,9 @@ internal static class CentralPackageVersionsDiff
     /// Removes the <c>PackageVersion</c> items from the document and returns their normalized definitions by package ID.
     /// Returns <see langword="null"/> when a package ID cannot be determined statically.
     /// </summary>
-    private static Dictionary<string, List<string>>? ExtractPackageVersions(XDocument document)
+    private static Dictionary<string, List<PackageVersionDefinition>>? ExtractPackageVersions(XDocument document)
     {
-        var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, List<PackageVersionDefinition>>(StringComparer.OrdinalIgnoreCase);
         var elements = document.Descendants().Where(element => element.Name.LocalName == PackageVersionItemName).ToList();
         foreach (var element in elements)
         {
@@ -98,7 +111,7 @@ internal static class CentralPackageVersionsDiff
                 result[packageId] = definitions;
             }
 
-            definitions.Add(GetNormalizedDefinition(element));
+            definitions.Add(CreateDefinition(element));
         }
 
         foreach (var element in elements)
@@ -114,27 +127,36 @@ internal static class CentralPackageVersionsDiff
             }
         }
 
-        foreach (var definitions in result.Values)
-        {
-            definitions.Sort(StringComparer.Ordinal);
-        }
-
         return result;
     }
 
-    private static string GetNormalizedDefinition(XElement element)
+    private static PackageVersionDefinition CreateDefinition(XElement element)
     {
-        var parts = new List<string>();
-        foreach (var ancestor in element.Ancestors())
+        var conditions = new List<string>();
+        var canEvaluateConditions = true;
+        foreach (var node in element.AncestorsAndSelf())
         {
-            var condition = (string?)ancestor.Attribute("Condition");
-            if (condition is not null)
+            // The branches of a Choose element depend on each other
+            if (node.Name.LocalName is "When" or "Otherwise")
             {
-                parts.Add($"{ancestor.Name.LocalName}.Condition={condition.Trim()}");
+                canEvaluateConditions = false;
+            }
+
+            var condition = ((string?)node.Attribute(ConditionAttributeName))?.Trim();
+            if (string.IsNullOrEmpty(condition))
+                continue;
+
+            conditions.Add(condition);
+
+            // These expressions depend on the file containing the condition
+            if (condition.Contains("MSBuildThis", StringComparison.OrdinalIgnoreCase) || condition.Contains("Exists", StringComparison.OrdinalIgnoreCase))
+            {
+                canEvaluateConditions = false;
             }
         }
 
-        foreach (var attribute in element.Attributes().OrderBy(attribute => attribute.Name.ToString(), StringComparer.Ordinal))
+        var parts = new List<string>();
+        foreach (var attribute in element.Attributes().Where(attribute => attribute.Name != ConditionAttributeName).OrderBy(attribute => attribute.Name.ToString(), StringComparer.Ordinal))
         {
             parts.Add($"@{attribute.Name}={attribute.Value.Trim()}");
         }
@@ -144,6 +166,6 @@ internal static class CentralPackageVersionsDiff
             parts.Add($"{child.Name}={child.Value.Trim()}|{string.Join('|', child.Attributes().Select(attribute => $"{attribute.Name}={attribute.Value.Trim()}"))}");
         }
 
-        return string.Join('\n', parts);
+        return new PackageVersionDefinition(conditions, string.Join('\n', parts), canEvaluateConditions);
     }
 }

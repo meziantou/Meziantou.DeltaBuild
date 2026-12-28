@@ -111,7 +111,7 @@ internal static class WorkspaceProjectAnalyzer
             var referencedProjectPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var referencingProjectPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var isTestProject = false;
-            var packages = new PackageReferenceCollector();
+            var packages = new PackageReferenceCollector(request);
 
             // Include the project file itself
             if (changedFiles.Contains(projectPath))
@@ -237,6 +237,7 @@ internal static class WorkspaceProjectAnalyzer
                 MatchedWhereConditions = matchedWhereConditions,
                 Properties = properties,
                 PackageReferences = packages.GetPackageReferences(),
+                ChangedCentralPackages = packages.ChangedCentralPackages,
                 UsesTransitivePinning = packages.UsesTransitivePinning,
                 ProjectAssetsFile = packages.ProjectAssetsFile,
             };
