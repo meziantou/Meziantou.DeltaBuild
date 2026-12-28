@@ -124,6 +124,7 @@ When `--shard-separate` is used, listed projects are spread across shards in dec
 | `--hierarchical-rebuild-trigger` | | `**/global.json`, `**/nuget.config`, `**/NuGet.config`, `**/NuGet.Config`, `**/.editorconfig` | Glob patterns for files that trigger a rebuild of **projects in the same folder hierarchy**. For example, changing `src/global.json` rebuilds projects under `src/` but not under `tests/`. A match at the repository root affects all projects. Repeatable. Replaces defaults when provided. |
 | `--project-bundle` | | *(none)* | Comma-separated exact project paths that must be built together as a bundle. Repeatable. Paths are relative to the repository root unless absolute. Example: `--project-bundle src/B/B.csproj,src/C/C.csproj`. |
 | `--engine` | | `MSBuild` | The analysis engine to use (see below). |
+| `--restore-if-needed` | | `false` | Run `dotnet restore` for the projects whose transitive packages are needed to know if they are affected by a `Directory.Packages.props` change, when they have no usable lock file or up-to-date assets file. Nothing is restored otherwise (see [Central Package Management](#central-package-management)). |
 | `--traversal-before-import` | | `<output-name>.before.proj` | Path of the import added before the `<ProjectReference>` items in the generated Traversal SDK file. |
 | `--traversal-sdk-version` | | *(none)* | Optional version appended to the Traversal SDK in generated Traversal SDK files. When set to `x.y.z`, generated files use `Sdk="Microsoft.Build.Traversal/x.y.z"`. |
 | `--traversal-after-import` | | `<output-name>.after.proj` | Path of the import added after the `<ProjectReference>` items in the generated Traversal SDK file. |
@@ -170,7 +171,7 @@ Meziantou.DeltaBuild generate \
 5. **Check full-rebuild triggers** — If any changed file matches a `--full-rebuild-trigger` pattern, all projects are included and analysis stops.
 6. **Check hierarchical-rebuild triggers** — For each changed file matching a `--hierarchical-rebuild-trigger` pattern, projects in the same folder hierarchy are marked as affected. For example, `src/nuget.config` affects projects under `src/`, while a root-level `nuget.config` affects all projects.
 7. **Analyze project graph** — Uses the selected engine to build the dependency graph and determine which files each project owns (source files, imports, `.props`, `.targets`, `.editorconfig`, `.globalconfig`, etc.).
-8. **Determine directly affected projects** — A project is directly affected if any of its owned files appears in the changed file list, or if it was flagged by a hierarchical trigger. A changed `Directory.Packages.props` file only affects the projects using one of the changed packages (see [Central Package Management](#central-package-management)).
+8. **Determine directly affected projects** — A project is directly affected if any of its owned files appears in the changed file list, or if it was flagged by a hierarchical trigger. A changed `Directory.Packages.props` file only affects the projects using one of the changed packages (see [Central Package Management](#central-package-management)). With `--restore-if-needed`, the projects whose transitive packages are needed but unknown are restored first.
 9. **Expand impacted projects** — Walks up the dependency graph to include transitive dependents, and applies `--project-bundle` rules so if one project in a bundle is affected, all bundle members are included too.
 10. **Filter affected projects (optional)** — When `--test-projects-only` is set, keeps only projects with `IsTestProject=true`. When `--where` is set, keeps only projects for which the MSBuild condition is true.
 11. **Write output** — Produces the filtered solution/build file containing only the final affected projects. When `--shard` and `--total-shards` are set, only the selected shard is written to the provided `--output` path. If `--no-output-if-empty` is set and no project is affected in the selected result, the output file is skipped/deleted.
@@ -194,7 +195,7 @@ Meziantou.DeltaBuild generate --input dirs.proj --outputs outputs.json --no-outp
 ```
 
 - Each output starts from the options of the command line and overrides the ones it sets: `output` (required), `noOutputIfEmpty`, `include`, `testProjectsOnly`, `where`, `shard`, `totalShards`, `shardSeparate`, `fullRebuildTriggers`, `projectBundles`, `traversalBeforeImport`, `traversalAfterImport`, `traversalSdkVersion`, `outputProperties`, and `outputTargetFrameworks`. The values that are lists accept a string or an array of strings.
-- The other options (`--input`, `--repository`, the commits, `--engine`, `--hierarchical-rebuild-trigger`) are shared by all the outputs.
+- The other options (`--input`, `--repository`, the commits, `--engine`, `--hierarchical-rebuild-trigger`, `--restore-if-needed`) are shared by all the outputs.
 - The outputs are identical to the ones of separate runs with the same options. Relative `output` paths are resolved from the folder containing the `--outputs` file, not from the current directory.
 - A JSON file avoids quoting the MSBuild conditions for the shell.
 
@@ -236,7 +237,10 @@ The `RoslynWorkspace` engine additionally tracks files exposed through Roslyn's 
 - When `CentralPackageTransitivePinningEnabled` is `true`, the `PackageVersion` items also apply to transitive dependencies. DeltaBuild finds the packages a project uses transitively from the first available source:
   1. The [NuGet lock file](https://learn.microsoft.com/nuget/consume-packages/package-references-in-project-files#locking-dependencies) of the project (`packages.lock.json`, `packages.<project name>.lock.json`, or the path set by `NuGetLockFilePath`). **No restore is needed** when the lock files are committed. They must be kept up to date, for instance by restoring with `--locked-mode` on CI. If the lock file itself changed, the project is considered affected.
   2. The NuGet assets file (`obj/project.assets.json`), if it is not older than the project file and `Directory.Packages.props`, which requires restoring the repository after checkout.
-  3. Otherwise, the project is considered affected.
+  3. With `--restore-if-needed`, the assets file generated by running `dotnet restore`.
+  4. Otherwise, the project is considered affected.
+
+`--restore-if-needed` only restores the projects for which the first two sources are not available and whose transitive packages can change the result: a project that is already affected, for instance because it references a changed package directly or depends on an affected project, is not restored. All the projects are restored by a single command, even when writing several outputs. If the restore fails, a warning is logged and these projects are considered affected. Like any restore, it writes to the `obj` folders, and creates the lock files of the projects that set `RestorePackagesWithLockFile`.
 
 ### Customizing tracked items
 

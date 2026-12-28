@@ -129,6 +129,11 @@ internal static class Program
             DefaultValueFactory = _ => AnalysisEngine.MSBuild,
         };
 
+        var restoreIfNeededOption = new Option<bool>("--restore-if-needed")
+        {
+            Description = "Run 'dotnet restore' for the projects whose transitive packages are needed to know if they are affected by a Directory.Packages.props change (transitive pinning), when there is no usable NuGet lock file or up-to-date assets file. Nothing is restored otherwise.",
+        };
+
         var traversalBeforeImportOption = new Option<string?>("--traversal-before-import")
         {
             Description = "Path of the import added before the ProjectReference items in the generated Traversal SDK file (default: <output-name>.before.proj)",
@@ -167,6 +172,7 @@ internal static class Program
             hierarchicalRebuildTriggerOption,
             projectBundleOption,
             engineOption,
+            restoreIfNeededOption,
             traversalBeforeImportOption,
             traversalSdkVersionOption,
             traversalAfterImportOption,
@@ -194,6 +200,7 @@ internal static class Program
                 HierarchicalRebuildTriggerPatterns = parseResult.GetValue(hierarchicalRebuildTriggerOption) ?? [],
                 ProjectBundles = parseResult.GetValue(projectBundleOption) ?? [],
                 Engine = parseResult.GetValue(engineOption),
+                RestoreIfNeeded = parseResult.GetValue(restoreIfNeededOption),
                 TraversalBeforeImport = parseResult.GetValue(traversalBeforeImportOption),
                 TraversalSdkVersion = parseResult.GetValue(traversalSdkVersionOption),
                 TraversalAfterImport = parseResult.GetValue(traversalAfterImportOption),
